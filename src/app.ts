@@ -1,0 +1,762 @@
+import type { Slot } from './cuts'
+import type { Player } from './player'
+import type { Cut } from './planner'
+import type { Project, Settings } from './project'
+import type { Action, ClipProfile } from './strokes'
+import type { Target } from './targets'
+import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
+import { placeCuts } from './cuts'
+import { createPlayer } from './player'
+import { plan, repick } from './planner'
+import { filterPool, needsSize } from './pool'
+import { DEFAULT_SETTINGS, parseProjects, readSettings, upsert } from './project'
+import { newSeed, rng } from './rng'
+import { analysisFromScript, chooseBeats } from './scriptBeats'
+import { funscript, stitch } from './stitch'
+import { cleanActions, profileClip, strokesOf } from './strokes'
+import { targetsFor } from './targets'
+
+/**
+ * Everything phpmv knows and does, without the page: the song or PMV and
+ * its beats, the clip pool, the plan, the player, and playhound following
+ * it. It lives as long as the plugin is on, so leaving the page and coming
+ * back keeps the plan; leaving it stops playback (the picture lives on the
+ * page).
+ */
+
+/** At most this many clips are read for one plan; a bigger pool is sampled (by the seed). */
+export const MAX_POOL = 400
+/** Clips remembered as unplayable (HLS, broken). */
+const MAX_UNPLAYABLE = 500
+const LABEL = 'Playing in phpmv'
+
+export interface Busy {
+  text: string
+  /** 0–1, or null when it can't say. */
+  progress: number | null
+}
+
+export interface AppState {
+  settings: Settings
+  /** Make: the song picked (just its name and size while a project waits for it). */
+  song: { name: string, size: number } | null
+  songLoaded: boolean
+  /** Re-video: the PMV's library id. */
+  pmv: string | null
+  analysis: MusicAnalysis | null
+  /** Where the beats came from. */
+  beatsFrom: 'audio' | 'script' | null
+  cuts: Cut[]
+  seed: number
+  /** The cut picked in the timeline, or -1. */
+  selected: number
+  busy: Busy | null
+  /** The open project, if any. */
+  project: { id: string, name: string } | null
+  following: boolean
+  /** Clips in the pool at the last plan, and how many of them had usable action. */
+  poolSize: number
+  poolUsable: number
+}
+
+export type App = ReturnType<typeof createApp>
+
+/** Run `fn` over `items`, `n` at a time. */
+async function eachLimit<T>(items: readonly T[], n: number, fn: (item: T) => Promise<void>, progress?: (done: number) => void): Promise<void> {
+  let next = 0
+  let done = 0
+  async function worker() {
+    while (next < items.length) {
+      const item = items[next++]
+      try {
+        await fn(item)
+      }
+      catch {}
+      progress?.(++done)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker))
+}
+
+/** The stroke axis of a video's scripts: L0, not an alternate take. */
+function strokeAxis(scripts: readonly LibraryScript[] | null): Action[] | null {
+  if (!scripts?.length)
+    return null
+  const main = scripts.find(s => s.axis === 'L0' && !s.alt) ?? scripts.find(s => s.axis === 'L0')
+  return main ? cleanActions(main.actions) : null
+}
+
+export function createApp(ctx: PluginContext) {
+  const st: AppState = {
+    settings: DEFAULT_SETTINGS,
+    song: null,
+    songLoaded: false,
+    pmv: null,
+    analysis: null,
+    beatsFrom: null,
+    cuts: [],
+    seed: newSeed(),
+    selected: -1,
+    busy: null,
+    project: null,
+    following: false,
+    poolSize: 0,
+    poolUsable: 0,
+  }
+  const listeners = new Set<() => void>()
+  const changed = () => {
+    for (const fn of listeners)
+      fn()
+  }
+
+  let songFile: File | null = null
+  let songUrl: string | null = null
+  let pmvHandle: MediaHandle | null = null
+  let pmvActions: Action[] | null = null
+  /** What the analysis was made from, so it's redone only when that changes. */
+  let analysisKey = ''
+  let musicActions: Action[] | null = null
+  let slots: Slot[] = []
+  let targets: Target[] = []
+  let clips: ClipProfile[] = []
+  let library: LibraryVideo[] | null = null
+  const sizes = new Map<string, { width: number | null, height: number | null }>()
+  const profiles = new Map<string, ClipProfile | null>()
+  /** Stroke scripts of the clips in the plan, for "follow the clips". */
+  const clipActions = new Map<string, Action[]>()
+  const unplayable = new Set<string>()
+  const repicks = new Map<number, number>()
+  let ext: ExternalPlayback | null = null
+  let extTimer: ReturnType<typeof setInterval> | undefined
+  /** Bumped by anything that makes a running plan stale. */
+  let generation = 0
+
+  // ─── Saved bits ──────────────────────────────────────────────────────────
+  const ready = (async () => {
+    st.settings = readSettings(await ctx.storage.get('settings'))
+    const bad = await ctx.storage.get<string[]>('unplayable')
+    if (Array.isArray(bad))
+      bad.forEach(id => typeof id === 'string' && unplayable.add(id))
+    changed()
+  })()
+
+  const saveSettings = () => ctx.storage.set('settings', st.settings).catch(() => {})
+
+  // ─── The player ──────────────────────────────────────────────────────────
+  const titles = new Map<string, string>()
+  const player: Player = createPlayer({
+    open: id => ctx.library.open(id),
+    unplayable(id, why) {
+      if (unplayable.has(id))
+        return
+      unplayable.add(id)
+      ctx.storage.set('unplayable', [...unplayable].slice(-MAX_UNPLAYABLE)).catch(() => {})
+      ctx.ui.toast(`Skipping ${titles.get(id) ?? id}: ${why}`, { detail: 'It is left out of the next plans.' })
+    },
+    log: (...a) => ctx.log(...a),
+  })
+  player.setFill(st.settings.fill)
+  player.onChange(() => changed())
+  player.onEnded(() => sendUpdate())
+
+  // ─── Library ─────────────────────────────────────────────────────────────
+  async function videos(): Promise<LibraryVideo[]> {
+    if (!library) {
+      library = await ctx.library.list()
+      for (const v of library)
+        titles.set(v.id, v.title)
+    }
+    return library.map(v => (sizes.has(v.id) ? { ...v, ...sizes.get(v.id) } : v))
+  }
+  ctx.library.onChange(() => {
+    library = null
+    profiles.clear()
+    changed()
+  })
+
+  function setBusy(text: string | null, progress: number | null = null) {
+    st.busy = text ? { text, progress } : null
+    changed()
+  }
+
+  // ─── The music ───────────────────────────────────────────────────────────
+  async function songAnalysis(): Promise<MusicAnalysis | null> {
+    if (!songFile)
+      return null
+    const key = `song:${songFile.name}:${songFile.size}:${songFile.lastModified}`
+    if (analysisKey === key && st.analysis)
+      return st.analysis
+    setBusy('Finding the beats…', 0)
+    const a = await ctx.music.analyse(songFile, { onProgress: f => setBusy('Finding the beats…', f) })
+    if (!a)
+      throw new Error('Couldn’t read the music in that file.')
+    st.analysis = a
+    st.beatsFrom = 'audio'
+    analysisKey = key
+    musicActions = null
+    return a
+  }
+
+  async function pmvScript(): Promise<Action[] | null> {
+    if (!st.pmv)
+      return null
+    if (!pmvActions)
+      pmvActions = strokeAxis(await ctx.library.scripts(st.pmv))
+    return pmvActions
+  }
+
+  async function pmvAnalysis(): Promise<MusicAnalysis | null> {
+    const id = st.pmv
+    if (!id)
+      return null
+    const pref = st.settings.beats
+    const key = `pmv:${id}:${pref}`
+    if (analysisKey === key && st.analysis)
+      return st.analysis
+    const all = await videos()
+    const v = all.find(x => x.id === id)
+    const actions = await pmvScript()
+    const fromScript = actions ? analysisFromScript(actions, v?.durationS ?? 0) : null
+    let fromAudio: MusicAnalysis | null = null
+    if (pref !== 'script' || !fromScript) {
+      setBusy('Finding the beats in its soundtrack…', 0)
+      fromAudio = await ctx.music.analyse({ video: id }, { onProgress: f => setBusy('Finding the beats in its soundtrack…', f) }).catch(() => null)
+    }
+    const pick = chooseBeats(fromAudio, fromScript, pref)
+    if (!pick)
+      throw new Error('Couldn’t find beats in that PMV: no soundtrack to read and too little script.')
+    st.analysis = pick.analysis
+    st.beatsFrom = pick.from
+    analysisKey = key
+    return pick.analysis
+  }
+
+  /** The music's script, as playhound makes it: what the device plays in Make. */
+  function musicScript(a: MusicAnalysis): Action[] {
+    if (!musicActions)
+      musicActions = cleanActions(ctx.music.script(a))
+    return musicActions
+  }
+
+  // ─── The pool ────────────────────────────────────────────────────────────
+  async function loadPool(seed: number): Promise<ClipProfile[]> {
+    const s = st.settings
+    const exclude = new Set(unplayable)
+    if (st.settings.mode === 'revideo' && st.pmv)
+      exclude.add(st.pmv)
+    let list = filterPool(await videos(), s.pool, exclude)
+    const unknown = needsSize(list, s.pool).filter(v => !sizes.has(v.id))
+    if (unknown.length) {
+      setBusy('Reading picture sizes…', 0)
+      await eachLimit(unknown, 4, async (v) => {
+        const m = await ctx.library.media(v.id)
+        sizes.set(v.id, { width: m?.width ?? null, height: m?.height ?? null })
+      }, done => setBusy('Reading picture sizes…', done / unknown.length))
+      list = filterPool(await videos(), s.pool, exclude)
+    }
+    // Still unknown after reading: can't tell its shape, leave it out.
+    if (s.pool.shape !== 'any')
+      list = list.filter(v => (sizes.get(v.id)?.width ?? v.width) && (sizes.get(v.id)?.height ?? v.height))
+    st.poolSize = list.length
+    if (list.length > MAX_POOL) {
+      const r = rng(seed ^ 0x5BD1E995)
+      list = list.map(v => ({ v, k: r() })).sort((a, b) => a.k - b.k).slice(0, MAX_POOL).map(x => x.v)
+    }
+    const todo = list.filter(v => !profiles.has(v.id))
+    if (todo.length) {
+      setBusy('Reading the clips’ scripts…', 0)
+      await eachLimit(todo, 6, async (v) => {
+        const actions = strokeAxis(await ctx.library.scripts(v.id))
+        profiles.set(v.id, actions ? profileClip(v.id, actions, v.durationS) : null)
+      }, done => setBusy('Reading the clips’ scripts…', done / todo.length))
+    }
+    const out = list.map(v => profiles.get(v.id)).filter((p): p is ClipProfile => !!p && p.runs.length > 0)
+    st.poolUsable = out.length
+    return out
+  }
+
+  // ─── Planning ────────────────────────────────────────────────────────────
+  /** The beats, the cut slots, their targets and the pool, for planning or re-picking. */
+  async function prepare(seed: number): Promise<void> {
+    const s = st.settings
+    const a = s.mode === 'make' ? await songAnalysis() : await pmvAnalysis()
+    if (!a)
+      throw new Error(s.mode === 'make' ? 'Pick a song first.' : 'Pick a PMV first.')
+    let ref: Action[] | null = null
+    if (s.mode === 'make' && s.device === 'auto')
+      ref = musicScript(a)
+    else if (s.mode === 'revideo')
+      ref = await pmvScript()
+    slots = placeCuts(a, s.pace)
+    targets = targetsFor(slots, ref ? strokesOf(ref, { minAmp: 6 }) : null)
+    clips = await loadPool(seed)
+    if (!clips.length)
+      throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
+  }
+
+  function planInput(seed: number, keep?: Cut[]) {
+    return { slots, targets, clips, seed, fit: { maxNudge: st.settings.nudge }, keep }
+  }
+
+  async function run(what: string, fn: (gen: number) => Promise<void>) {
+    if (st.busy)
+      return
+    const gen = ++generation
+    try {
+      await ready
+      await fn(gen)
+    }
+    catch (err) {
+      ctx.log(`${what} failed:`, err)
+      ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+    }
+    finally {
+      setBusy(null)
+    }
+  }
+
+  function setCuts(cuts: Cut[]) {
+    st.cuts = cuts
+    clipActions.clear()
+    if (st.selected >= cuts.length)
+      st.selected = -1
+    player.setCuts(cuts)
+    if (ext?.active && st.settings.device === 'clips')
+      refollow()
+    changed()
+  }
+
+  async function makePlan(seed: number) {
+    await run('Planning', async (gen) => {
+      await prepare(seed)
+      if (gen !== generation)
+        return
+      setBusy('Planning the cuts…')
+      // Let the page paint the notice before the (synchronous) planning.
+      await new Promise(r => setTimeout(r, 30))
+      const cuts = plan(planInput(seed, st.cuts.filter(c => c.locked)))
+      st.seed = seed
+      repicks.clear()
+      // The sound already loaded (the song picked, or an earlier plan) stays where it is.
+      const loaded = !player.state().empty
+      setCuts(cuts)
+      if (!loaded)
+        await loadPlayer()
+      if (!cuts.length)
+        ctx.ui.toast('No clip fits these cuts.', { tone: 'error' })
+    })
+  }
+
+  /** Point the player at the song (Make) or the PMV's sound (Re-video). */
+  async function loadPlayer() {
+    let src: string | null = null
+    let duration = st.analysis?.duration ?? 0
+    if (st.settings.mode === 'make') {
+      src = songUrl
+    }
+    else if (st.pmv) {
+      if (!pmvHandle) {
+        const h = await ctx.library.open(st.pmv)
+        if (!h)
+          throw new Error('That PMV isn’t in the library any more.')
+        if (h.kind === 'hls') {
+          h.close()
+          throw new Error('That PMV streams as HLS: phpmv can’t play its sound.')
+        }
+        pmvHandle = h
+      }
+      src = pmvHandle.url
+      const v = (await videos()).find(x => x.id === st.pmv)
+      duration = v?.durationS ?? duration
+    }
+    if (!src) {
+      player.unload()
+      return
+    }
+    if (!duration && st.cuts.length)
+      duration = st.cuts[st.cuts.length - 1].end
+    player.load(src, st.cuts, duration)
+  }
+
+  // ─── Following: the device plays along ───────────────────────────────────
+  async function deviceScripts(): Promise<{ video?: string, scripts?: { axis: string, name: string, actions: Action[] }[] }> {
+    const s = st.settings
+    if (s.device === 'clips') {
+      const missing = [...new Set(st.cuts.map(c => c.video))].filter(v => !clipActions.has(v))
+      await eachLimit(missing, 6, async (v) => {
+        clipActions.set(v, strokeAxis(await ctx.library.scripts(v)) ?? [])
+      })
+      const actions = stitch(st.cuts, v => clipActions.get(v) ?? [])
+      const scripts = [{ axis: 'L0', name: 'phpmv (the clips)', actions }]
+      return s.mode === 'revideo' && st.pmv ? { video: st.pmv, scripts } : { scripts }
+    }
+    if (s.mode === 'revideo' && st.pmv)
+      return { video: st.pmv }
+    if (!st.analysis)
+      throw new Error('Pick the song again to play this project.')
+    return { scripts: [{ axis: 'L0', name: 'phpmv (the music)', actions: musicScript(st.analysis) }] }
+  }
+
+  function title(): string {
+    if (st.settings.mode === 'revideo' && st.pmv)
+      return `${titles.get(st.pmv) ?? st.pmv} (re-videoed)`
+    return `PMV: ${(st.song?.name ?? 'song').replace(/\.[^.]+$/, '')}`
+  }
+
+  function sendUpdate() {
+    if (!ext?.active)
+      return
+    const p = player.state()
+    ext.update({ time: p.time, playing: p.playing, rate: p.rate, duration: p.duration || undefined })
+  }
+
+  function onCommand(cmd: ExternalCommand) {
+    if (cmd.type === 'play')
+      void player.play()
+    else if (cmd.type === 'pause')
+      player.pause()
+    else if (cmd.type === 'seek')
+      player.seek(cmd.time)
+    else if (cmd.type === 'rate')
+      player.setRate(cmd.rate)
+    sendUpdate()
+  }
+
+  async function follow(): Promise<boolean> {
+    if (ext?.active)
+      return true
+    const dev = await deviceScripts()
+    const e = await ctx.playback.external({
+      label: LABEL,
+      title: title(),
+      ...dev,
+      duration: player.state().duration || undefined,
+      onCommand,
+    })
+    if (!e)
+      return false
+    ext = e
+    st.following = true
+    e.onEnd((reason) => {
+      if (ext !== e)
+        return
+      ext = null
+      st.following = false
+      clearInterval(extTimer)
+      // The user's Stop following, or playhound playing something else: the
+      // PMV stops too, since its sound would play over whatever comes next.
+      if (reason !== 'ended')
+        player.pause()
+      changed()
+    })
+    clearInterval(extTimer)
+    extTimer = setInterval(sendUpdate, 250)
+    sendUpdate()
+    changed()
+    return true
+  }
+
+  function unfollow() {
+    clearInterval(extTimer)
+    const e = ext
+    ext = null
+    st.following = false
+    if (e?.active)
+      e.end()
+  }
+
+  let refollowTimer: ReturnType<typeof setTimeout> | undefined
+  /** The device script changed (a cut re-picked while following the clips): hand playhound the new one. */
+  function refollow() {
+    clearTimeout(refollowTimer)
+    refollowTimer = setTimeout(async () => {
+      if (!ext?.active)
+        return
+      unfollow()
+      try {
+        await follow()
+      }
+      catch (err) {
+        ctx.log('could not follow again:', err)
+      }
+    }, 400)
+  }
+
+  ctx.safety.onPanic(() => player.pause())
+
+  // ─── What the page calls ─────────────────────────────────────────────────
+  const app = {
+    state: () => st,
+    player,
+    onChange(fn: () => void) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    videos,
+    title: (id: string) => titles.get(id) ?? id,
+    unplayable: () => unplayable as ReadonlySet<string>,
+
+    setSettings(patch: Partial<Settings>) {
+      const before = st.settings
+      st.settings = readSettings({ ...st.settings, ...patch })
+      saveSettings()
+      if (patch.fill !== undefined)
+        player.setFill(st.settings.fill)
+      // A new mode means another song: what was planned no longer plays.
+      if (st.settings.mode !== before.mode) {
+        app.stop()
+        st.cuts = []
+        st.selected = -1
+        st.project = null
+        st.analysis = null
+        analysisKey = ''
+        player.unload()
+        void loadPlayer().catch(() => {})
+      }
+      if (st.settings.device !== before.device) {
+        musicActions = null
+        if (ext?.active)
+          refollow()
+      }
+      changed()
+    },
+
+    async pickSong(file: File) {
+      await ready
+      const want = st.song && !st.songLoaded ? st.song : null
+      app.stop()
+      if (songUrl)
+        URL.revokeObjectURL(songUrl)
+      songFile = file
+      songUrl = URL.createObjectURL(file)
+      st.song = { name: file.name, size: file.size }
+      st.songLoaded = true
+      if (!want) {
+        st.cuts = []
+        st.selected = -1
+        st.project = null
+      }
+      else if (want.name !== file.name || want.size !== file.size) {
+        ctx.ui.toast('That isn’t the song this project was made with', { detail: 'The cuts are kept, but may not land on its beats.' })
+      }
+      changed()
+      await run('Reading the song', async () => {
+        await songAnalysis()
+        await loadPlayer()
+      })
+    },
+
+    async pickPmv(id: string) {
+      await ready
+      app.stop()
+      pmvHandle?.close()
+      pmvHandle = null
+      pmvActions = null
+      st.pmv = id
+      st.cuts = []
+      st.selected = -1
+      st.project = null
+      st.analysis = null
+      analysisKey = ''
+      player.unload()
+      changed()
+    },
+
+    plan: () => makePlan(st.seed),
+    reshuffle: () => makePlan(newSeed()),
+
+    select(i: number) {
+      st.selected = i
+      changed()
+    },
+
+    toggleLock(i: number) {
+      const c = st.cuts[i]
+      if (!c)
+        return
+      const cuts = [...st.cuts]
+      cuts[i] = { ...c, locked: !c.locked }
+      if (!cuts[i].locked)
+        delete cuts[i].locked
+      setCuts(cuts)
+    },
+
+    async another(i: number) {
+      await run('Picking another clip', async (gen) => {
+        if (!clips.length)
+          await prepare(st.seed)
+        if (gen !== generation)
+          return
+        const attempt = (repicks.get(i) ?? 0) + 1
+        repicks.set(i, attempt)
+        const c = repick(planInput(st.seed), st.cuts, i, attempt)
+        if (!c) {
+          ctx.ui.toast('No other clip fits this cut.')
+          return
+        }
+        const cuts = [...st.cuts]
+        cuts[i] = c
+        setCuts(cuts)
+      })
+    },
+
+    async play() {
+      if (!st.cuts.length || player.state().empty)
+        return
+      if (player.state().playing) {
+        player.pause()
+        sendUpdate()
+        return
+      }
+      try {
+        if (!(await follow()))
+          ctx.ui.toast('playhound won’t follow it right now, so your device stays still', { detail: 'It may be keeping unsaved script edits. The picture and the sound play anyway.' })
+      }
+      catch (err) {
+        ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+        return
+      }
+      await player.play()
+      sendUpdate()
+    },
+
+    seek(t: number) {
+      player.seek(t)
+      sendUpdate()
+    },
+
+    playFrom(i: number) {
+      const c = st.cuts[i]
+      if (!c)
+        return
+      player.seek(c.start)
+      sendUpdate()
+      if (!player.state().playing)
+        void app.play()
+    },
+
+    stop() {
+      player.stop()
+      unfollow()
+      changed()
+    },
+
+    async saveFunscript() {
+      try {
+        const dev = await deviceScripts()
+        let actions = dev.scripts?.[0]?.actions
+        if (!actions && st.pmv)
+          actions = (await pmvScript()) ?? undefined
+        if (!actions?.length) {
+          ctx.ui.toast('There is no script to save yet.')
+          return
+        }
+        const name = (st.project?.name ?? title()).replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'phpmv'
+        const ok = await ctx.files.save(`${name}.funscript`, funscript(actions, name), { mime: 'application/json' })
+        if (ok)
+          ctx.ui.toast('Script saved', { tone: 'success' })
+      }
+      catch (err) {
+        ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+      }
+    },
+
+    // ─── Projects ──────────────────────────────────────────────────────────
+    async projects(): Promise<Project[]> {
+      return parseProjects(await ctx.storage.get('projects'))
+    },
+
+    async saveProject(name: string) {
+      if (!st.cuts.length)
+        return
+      const list = await app.projects()
+      const id = st.project?.id && st.project.name === name ? st.project.id : `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
+      const p: Project = {
+        v: 1,
+        id,
+        name: name.trim() || title(),
+        savedAt: Date.now(),
+        settings: st.settings,
+        seed: st.seed,
+        song: st.settings.mode === 'make' ? st.song : null,
+        pmv: st.settings.mode === 'revideo' ? st.pmv : null,
+        duration: player.state().duration || st.cuts[st.cuts.length - 1].end,
+        cuts: st.cuts,
+      }
+      await ctx.storage.set('projects', upsert(list, p))
+      st.project = { id: p.id, name: p.name }
+      ctx.ui.toast(`Saved “${p.name}”`, { tone: 'success' })
+      changed()
+    },
+
+    async deleteProject(id: string) {
+      const list = (await app.projects()).filter(p => p.id !== id)
+      await ctx.storage.set('projects', list)
+      if (st.project?.id === id)
+        st.project = null
+      changed()
+    },
+
+    async openProject(p: Project) {
+      await ready
+      app.stop()
+      st.settings = { ...p.settings }
+      player.setFill(st.settings.fill)
+      saveSettings()
+      st.seed = p.seed
+      st.project = { id: p.id, name: p.name }
+      st.selected = -1
+      clips = []
+      repicks.clear()
+      if (p.settings.mode === 'revideo' && p.pmv) {
+        pmvHandle?.close()
+        pmvHandle = null
+        pmvActions = null
+        st.pmv = p.pmv
+        st.analysis = null
+        analysisKey = ''
+        st.cuts = p.cuts
+        player.unload()
+        changed()
+        await run('Opening the project', async () => {
+          await pmvAnalysis()
+          await loadPlayer()
+        })
+      }
+      else if (p.song) {
+        const same = songFile && songFile.name === p.song.name && songFile.size === p.song.size
+        st.cuts = p.cuts
+        if (same) {
+          await loadPlayer()
+        }
+        else {
+          songFile = null
+          if (songUrl)
+            URL.revokeObjectURL(songUrl)
+          songUrl = null
+          st.song = p.song
+          st.songLoaded = false
+          st.analysis = null
+          analysisKey = ''
+          player.unload()
+          ctx.ui.toast(`Pick “${p.song.name}” to play this project`)
+        }
+        player.setCuts(st.cuts)
+      }
+      changed()
+    },
+
+    destroy() {
+      unfollow()
+      clearTimeout(refollowTimer)
+      player.destroy()
+      pmvHandle?.close()
+      pmvHandle = null
+      if (songUrl)
+        URL.revokeObjectURL(songUrl)
+      songUrl = null
+      listeners.clear()
+    },
+  }
+  return app
+}

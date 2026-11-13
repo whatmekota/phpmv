@@ -1,0 +1,147 @@
+import type { Pace } from './cuts'
+import type { Cut } from './planner'
+import type { PoolFilter } from './pool'
+import type { BeatSource } from './scriptBeats'
+import { NO_FILTER } from './pool'
+
+/**
+ * The setup form's values, and saved projects: a cut list with what made it
+ * (settings, seed, the song or PMV), so a good PMV can be played again.
+ * Everything read back from storage is checked, field by field: a project
+ * saved by another version, or damaged, loads what it can or nothing.
+ */
+
+export type Mode = 'make' | 'revideo'
+/** What the device plays: 'auto' is the music's script (Make) or the PMV's own (Re-video); 'clips' follows the clips. */
+export type DeviceSource = 'auto' | 'clips'
+
+export interface Settings {
+  mode: Mode
+  pool: PoolFilter
+  pace: Pace
+  /** How far a clip's speed may be nudged, 0–0.25. */
+  nudge: number
+  device: DeviceSource
+  /** Re-video: where the beats come from. */
+  beats: BeatSource
+  /** Crop clips to fill the frame, or show them whole. */
+  fill: boolean
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  mode: 'make',
+  pool: NO_FILTER,
+  pace: 'normal',
+  nudge: 0.15,
+  device: 'auto',
+  beats: 'auto',
+  fill: true,
+}
+
+export interface Project {
+  v: 1
+  id: string
+  name: string
+  /** ms since epoch. */
+  savedAt: number
+  settings: Settings
+  seed: number
+  /** Make: the song file, to ask for again by name. */
+  song: { name: string, size: number } | null
+  /** Re-video: the PMV's library id. */
+  pmv: string | null
+  /** Seconds. */
+  duration: number
+  cuts: Cut[]
+}
+
+/** Projects kept; the oldest go past this. */
+export const MAX_PROJECTS = 40
+
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
+const num = (x: unknown, d: number) => (typeof x === 'number' && Number.isFinite(x) ? x : d)
+const str = (x: unknown, d: string) => (typeof x === 'string' ? x : d)
+const oneOf = <T extends string>(x: unknown, list: readonly T[], d: T): T => (list.includes(x as T) ? (x as T) : d)
+
+export function readPool(x: unknown): PoolFilter {
+  const o = isObj(x) ? x : {}
+  return {
+    tags: Array.isArray(o.tags) ? o.tags.filter((t): t is string => typeof t === 'string').map(t => t.toLowerCase()) : [],
+    tagMode: oneOf(o.tagMode, ['any', 'all'] as const, 'any'),
+    playlist: str(o.playlist, ''),
+    folder: str(o.folder, ''),
+    starred: o.starred === true,
+    shape: oneOf(o.shape, ['any', 'landscape', 'portrait'] as const, 'any'),
+  }
+}
+
+export function readSettings(x: unknown): Settings {
+  const o = isObj(x) ? x : {}
+  const d = DEFAULT_SETTINGS
+  return {
+    mode: oneOf(o.mode, ['make', 'revideo'] as const, d.mode),
+    pool: readPool(o.pool),
+    pace: oneOf(o.pace, ['calm', 'normal', 'frantic'] as const, d.pace),
+    nudge: Math.max(0, Math.min(0.25, num(o.nudge, d.nudge))),
+    device: oneOf(o.device, ['auto', 'clips'] as const, d.device),
+    beats: oneOf(o.beats, ['auto', 'audio', 'script'] as const, d.beats),
+    fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
+  }
+}
+
+function readCut(x: unknown): Cut | null {
+  if (!isObj(x))
+    return null
+  const start = num(x.start, Number.NaN)
+  const end = num(x.end, Number.NaN)
+  const from = num(x.from, Number.NaN)
+  const rate = num(x.rate, Number.NaN)
+  if (typeof x.video !== 'string' || !x.video || !(end > start) || !(start >= 0) || !(from >= 0) || !(rate > 0.2 && rate < 5))
+    return null
+  return {
+    start,
+    end,
+    video: x.video,
+    from,
+    rate,
+    ...(x.locked === true ? { locked: true } : {}),
+    bars: num(x.bars, 0),
+    ratio: num(x.ratio, 0),
+    spm: num(x.spm, 0),
+    error: num(x.error, 0),
+  }
+}
+
+export function parseProject(x: unknown): Project | null {
+  if (!isObj(x) || x.v !== 1 || typeof x.id !== 'string')
+    return null
+  const cuts = Array.isArray(x.cuts) ? x.cuts.map(readCut).filter((c): c is Cut => !!c) : []
+  if (!cuts.length)
+    return null
+  cuts.sort((a, b) => a.start - b.start)
+  const song = isObj(x.song) && typeof x.song.name === 'string' ? { name: x.song.name, size: num(x.song.size, 0) } : null
+  const pmv = typeof x.pmv === 'string' && x.pmv ? x.pmv : null
+  if (!song && !pmv)
+    return null
+  return {
+    v: 1,
+    id: x.id,
+    name: str(x.name, 'Untitled').slice(0, 120) || 'Untitled',
+    savedAt: num(x.savedAt, 0),
+    settings: readSettings(x.settings),
+    seed: Math.floor(num(x.seed, 1)),
+    song,
+    pmv,
+    duration: num(x.duration, cuts[cuts.length - 1].end),
+    cuts,
+  }
+}
+
+export function parseProjects(x: unknown): Project[] {
+  return Array.isArray(x) ? x.map(parseProject).filter((p): p is Project => !!p) : []
+}
+
+/** Put a project in the list (replacing one with its id), newest first, within MAX_PROJECTS. */
+export function upsert(list: readonly Project[], p: Project): Project[] {
+  return [p, ...list.filter(q => q.id !== p.id)].sort((a, b) => b.savedAt - a.savedAt).slice(0, MAX_PROJECTS)
+}

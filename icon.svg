@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff4d94"/>
+      <stop offset="0.55" stop-color="#e01f6c"/>
+      <stop offset="1" stop-color="#b3124f"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c0610"/>
+      <stop offset="1" stop-color="#2e0a1b"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="#6e0b33"/>
+  <rect x="18" y="16" width="220" height="222" rx="48" fill="url(#body)"/>
+  <path d="M66 22h124c26 0 44 16 44 40v8c-34 12-72 18-106 18S56 82 22 70v-8c0-24 18-40 44-40z" fill="url(#gloss)"/>
+  <path d="M40 58c4-16 14-24 30-26" fill="none" stroke="#fff" stroke-opacity="0.55" stroke-width="7" stroke-linecap="round"/>
+  <rect x="30" y="84" width="196" height="96" rx="48" fill="url(#pill)"/>
+  <rect x="30" y="84" width="196" height="96" rx="48" fill="none" stroke="#000" stroke-opacity="0.25" stroke-width="2"/>
+  <!-- a heart, a clip, a note: love, cut to the beat -->
+  <path d="M78 156c-3-3-25-17-25-33 0-9 7-15 14-15 5 0 9 3 11 7 2-4 6-7 11-7 7 0 14 6 14 15 0 16-22 30-25 33z" fill="#ff8fb3"/>
+  <rect x="113" y="111" width="34" height="42" rx="7" fill="#fff"/>
+  <path d="M125 123v18l12-9z" fill="#2e0a1b"/>
+  <path d="M174 152V108l26-6v40" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+  <ellipse cx="166" cy="153" rx="10.5" ry="8.5" fill="#fff" transform="rotate(-18 166 153)"/>
+  <ellipse cx="192" cy="143" rx="10.5" ry="8.5" fill="#fff" transform="rotate(-18 192 143)"/>
+</svg>
