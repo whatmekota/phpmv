@@ -34,6 +34,13 @@ export interface Cut {
   rate: number
   /** Kept as is by Reshuffle. */
   locked?: boolean
+  /**
+   * The deck it plays on. On a planned run in flash cuts: the deck whose
+   * run it is. On a cut as shown (lanes.ts): the deck that shows it.
+   */
+  lane?: number
+  /** On a cut as shown: the index of the planned cut (or run) it shows. */
+  shot?: number
   /** Its length in bars (0 for a held shot). */
   bars: number
   /** Clip strokes per beat or device stroke (0 for a held shot), the shown strokes/min, and how far off the beat they land (periods). */
@@ -48,8 +55,14 @@ export interface PlanInput {
   clips: readonly ClipProfile[]
   seed: number
   fit: FitOptions
-  /** Locked cuts to keep, matched to slots by their start. */
+  /** Locked cuts to keep, matched to slots by their start, end and deck. */
   keep?: readonly Cut[]
+  /**
+   * A video may come back only after this many slots (1, the default:
+   * never twice in a row). Flash cuts need at least decks − 1, since that
+   * many runs play at once.
+   */
+  repeatAfter?: number
 }
 
 /** Close calls within this much cost are a coin toss, decided by the seed. */
@@ -122,6 +135,7 @@ function cutOf(slot: Slot, clip: ClipProfile, f: Fit): Cut {
     ratio: f.ratio,
     spm: Math.round(f.spm),
     error: Math.round(f.error * 100) / 100,
+    ...(slot.lane !== undefined ? { lane: slot.lane } : {}),
   }
 }
 
@@ -234,14 +248,17 @@ function fallback(index: number, input: PlanInput, st: State, banned: ReadonlySe
   }
 }
 
-function bannedAround(cuts: readonly (Cut | null | undefined)[], index: number): Set<string> {
+/** The videos within `span` slots either side: not to be shown again so soon. */
+function bannedAround(cuts: readonly (Cut | null | undefined)[], index: number, span = 1): Set<string> {
   const banned = new Set<string>()
-  const prev = cuts[index - 1]
-  const next = cuts[index + 1]
-  if (prev)
-    banned.add(prev.video)
-  if (next)
-    banned.add(next.video)
+  for (let d = 1; d <= span; d++) {
+    const prev = cuts[index - d]
+    const next = cuts[index + d]
+    if (prev)
+      banned.add(prev.video)
+    if (next)
+      banned.add(next.video)
+  }
   return banned
 }
 
@@ -251,10 +268,12 @@ function lockedBySlot(input: PlanInput): (Cut | null)[] {
   for (const k of input.keep ?? []) {
     if (!k.locked)
       continue
-    const i = input.slots.findIndex(s => Math.abs(s.start - k.start) < 0.06)
-    if (i >= 0) {
-      const s = input.slots[i]
-      out[i] = { ...k, start: s.start, end: s.end, bars: s.bars }
+    // The slot starting where it did (on its deck); of several, the one ending where it did.
+    const same = input.slots.map((s, i) => ({ s, i })).filter(({ s }) => Math.abs(s.start - k.start) < 0.06 && s.lane === k.lane)
+    const hit = same.find(({ s }) => Math.abs(s.end - k.end) < 0.06) ?? same[0]
+    if (hit && !out[hit.i]) {
+      const s = hit.s
+      out[hit.i] = { ...k, start: s.start, end: s.end, bars: s.bars }
     }
   }
   return out
@@ -272,7 +291,7 @@ export function plan(input: PlanInput): Cut[] {
   for (let i = 0; i < input.slots.length; i++) {
     if (cuts[i])
       continue
-    const c = pickFor(i, input, st, bannedAround(cuts, i), rand)
+    const c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand)
     if (c) {
       cuts[i] = c
       remember(st, c, i)
@@ -286,17 +305,17 @@ export function plan(input: PlanInput): Cut[] {
  * Null when there's nothing else that fits.
  */
 export function repick(input: PlanInput, cuts: readonly Cut[], index: number, attempt: number): Cut | null {
-  const slotIndex = input.slots.findIndex(s => Math.abs(s.start - cuts[index].start) < 0.06)
+  const slotOf = (c: Cut) => input.slots.findIndex(s => Math.abs(s.start - c.start) < 0.06 && Math.abs(s.end - c.end) < 0.06 && s.lane === c.lane)
+  const slotIndex = slotOf(cuts[index])
   if (slotIndex < 0)
     return null
   const rand = rng((input.seed ^ Math.imul(index + 1, 0x9E3779B1) ^ Math.imul(attempt + 1, 0x85EBCA6B)) >>> 0)
   const st: State = { used: new Map(), lastAt: new Map(), count: new Map() }
-  const slotOf = (c: Cut) => input.slots.findIndex(s => Math.abs(s.start - c.start) < 0.06)
   cuts.forEach((c, i) => {
     if (i !== index)
       remember(st, c, slotOf(c))
   })
-  const banned = bannedAround(cuts, index)
+  const banned = bannedAround(cuts, index, input.repeatAfter)
   const current = cuts[index]
   const c = pickFor(slotIndex, input, st, banned, rand, { video: current.video, from: current.from })
   return c ? { ...c, locked: current.locked } : null

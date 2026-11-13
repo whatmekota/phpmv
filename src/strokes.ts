@@ -120,11 +120,19 @@ export interface Stroke {
   end: number
   /** How deep: the top above the two bottoms, 0–100. */
   amp: number
+  /** Where its first bottom is, 0–100: a big stroke bottoms out lower than an off-beat flick between two. */
+  pos: number
 }
 
 export interface StrokeOptions {
   /** A smaller move isn't a stroke. */
   minAmp?: number
+  /**
+   * A turn needs a move back this big first (default minAmp): raising it
+   * absorbs small flicks into the stroke around them, keeping tops and
+   * bottoms alternating, rather than dropping strokes afterwards.
+   */
+  hysteresis?: number
   /** A longer bottom-to-bottom is a pause, not a stroke (seconds). */
   maxPeriod?: number
   /** A shorter one is a buzz, not a stroke (seconds). */
@@ -136,7 +144,7 @@ export function strokesOf(actions: readonly Action[], opts: StrokeOptions = {}):
   const minAmp = opts.minAmp ?? 8
   const maxPeriod = opts.maxPeriod ?? 2.5
   const minPeriod = opts.minPeriod ?? 0.12
-  const turns = turningPoints(actions, minAmp)
+  const turns = turningPoints(actions, Math.max(minAmp, opts.hysteresis ?? minAmp))
   const out: Stroke[] = []
   let lastBottom: Turn | null = null
   let top = -1
@@ -153,7 +161,7 @@ export function strokesOf(actions: readonly Action[], opts: StrokeOptions = {}):
       const amp = top - (lastBottom.pos + t.pos) / 2
       const period = end - start
       if (period <= maxPeriod && period >= minPeriod && amp >= minAmp)
-        out.push({ start, end, amp })
+        out.push({ start, end, amp, pos: lastBottom.pos })
     }
     lastBottom = t
     top = -1

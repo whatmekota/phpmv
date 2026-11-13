@@ -1,24 +1,29 @@
+import type { Rules } from './rules'
 import type { MusicAnalysis } from './types'
+import { beatsFor, PRESETS } from './rules'
 import { median } from './strokes'
 
 /**
  * Where the cuts go: on the music's bar lines, as long as the music is calm.
  *
- * The rules, roughly as an editor cuts a PMV:
- * - a cut lands on a downbeat; loud, busy passages get 1-bar cuts (half a
- *   bar when the pace is frantic), calm ones 2 or 4 bars;
+ * The rules (src/rules.ts has their values per preset), roughly as an editor
+ * cuts a PMV:
+ * - a cut lands on a downbeat (or any beat, when the rules say so); calm
+ *   passages get long cuts, intense ones short (lengths in beats);
  * - a cut keeps to the phrase: a 2-bar cut starts on an even bar, a 4-bar
  *   one on a multiple of four, counted from where the music (re)started, so
  *   the cuts fall where the music turns;
  * - when the music jumps up (a drop), a cut lands right on it;
- * - a stretch without rhythm is one held shot (split if very long);
- * - no cut is longer than MAX_CUT_S, or shorter than MIN_CUT_S.
+ * - a stretch without rhythm is one held shot (split if very long), or
+ *   keeps cutting;
+ * - flash cuts: in intense steady parts (a drop's kicks), or everywhere,
+ *   a cut every beat or two between a few clips that keep playing (decks,
+ *   see laneRunSlots);
+ * - no cut is longer than MAX_CUT_S, or shorter than the rules' minimum.
  *
- * Deterministic: the same analysis and pace give the same cuts, so a
+ * Deterministic: the same analysis and rules give the same cuts, so a
  * reshuffle (a new seed) changes only the clips, and locked cuts stay put.
  */
-
-export type Pace = 'calm' | 'normal' | 'frantic'
 
 /** One cut's place in the music, before a clip is chosen for it. */
 export interface Slot {
@@ -33,8 +38,12 @@ export interface Slot {
   energy: number
   /** No rhythm worth following: a held shot. */
   inGap: boolean
-  /** Its length in bars (0.5, 1, 2, 4), or 0 for a held shot. */
+  /** Its length in bars (0.25 a beat, 0.5, 1, 2, 4), or 0 for a held shot. */
   bars: number
+  /** A flash cut: shown from a deck that keeps playing (see laneRunSlots). */
+  flash?: boolean
+  /** For a deck's run of one clip in flash cuts: which deck. */
+  lane?: number
 }
 
 export const MAX_CUT_S = 9
@@ -86,15 +95,6 @@ export function beatIntensity(a: Pick<MusicAnalysis, 'beats' | 'energy' | 'stren
     out.push(k ? sum / k : 0.5)
   }
   return out
-}
-
-/** How many bars a cut lasts at this intensity and pace. */
-export function barsFor(intensity: number, pace: Pace): number {
-  if (pace === 'frantic')
-    return intensity >= 0.78 ? 0.5 : intensity >= 0.5 ? 1 : 2
-  if (pace === 'calm')
-    return intensity >= 0.72 ? 2 : 4
-  return intensity >= 0.68 ? 1 : intensity >= 0.4 ? 2 : 4
 }
 
 /** Beat indices that start bars. Falls back to every fourth beat when the bar lines aren't to be trusted. */
@@ -223,11 +223,45 @@ function held(a: MusicAnalysis, intensity: number[], start: number, end: number)
   return out
 }
 
+/** Steady beats: every spacing over [first, last+1] within 15% of their median. */
+function steady(a: MusicAnalysis, first: number, last: number): boolean {
+  const d: number[] = []
+  for (let i = first + 1; i <= Math.min(a.beats.length - 1, last + 1); i++)
+    d.push(a.beats[i] - a.beats[i - 1])
+  if (d.length < 2)
+    return false
+  const m = median(d)
+  return d.every(x => Math.abs(Math.log(x / m)) < 0.15)
+}
+
+/** Every beat as a unit of its own (for cuts on any beat), with long pauses held as gaps. */
+function beatUnits(a: MusicAnalysis, intensity: number[]): Bar[] {
+  const n = a.beats.length
+  const inGap = a.beats.map(t => a.gaps.some(g => t >= g.start && t < g.end))
+  const out: Bar[] = []
+  for (let i = 0; i < n; i++) {
+    const local = periodOver(a, Math.max(0, i - 2), Math.min(n - 1, i + 1))
+    const end = i + 1 < n ? a.beats[i + 1] : Math.min(a.duration, a.beats[i] + local)
+    const quiet = end - (a.beats[i] + local)
+    if (quiet > Math.max(1, local * 1.5)) {
+      out.push({ first: i, last: i, start: a.beats[i], end: a.beats[i] + local, intensity: intensity[i], inGap: inGap[i] })
+      out.push({ first: i + 1, last: i, start: a.beats[i] + local, end, intensity: 0, inGap: true })
+    }
+    else {
+      out.push({ first: i, last: i, start: a.beats[i], end, intensity: intensity[i], inGap: inGap[i] })
+    }
+  }
+  return out
+}
+
+/** How many beats a unit holds. */
+const beatCount = (u: Bar) => Math.max(1, u.last - u.first + 1)
+
 /**
  * The cuts for a piece of music: contiguous slots from 0 to its end.
  * Without enough beats to go on, even 4-second shots.
  */
-export function placeCuts(a: MusicAnalysis, pace: Pace = 'normal'): Slot[] {
+export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
   const duration = a.duration
   if (!(duration > 0))
     return []
@@ -239,116 +273,271 @@ export function placeCuts(a: MusicAnalysis, pace: Pace = 'normal'): Slot[] {
     return out
   }
   const intensity = beatIntensity(a)
-  const bars = barsOf(a, intensity)
+  const byBar = r.snap === 'bar'
+  const beatInGap = a.beats.map(t => a.gaps.some(g => t >= g.start && t < g.end))
+  const units = byBar ? barsOf(a, intensity) : beatUnits(a, intensity)
   const slots: Slot[] = []
   const push = (s: Slot) => {
     if (s.end - s.start > 1e-6)
       slots.push(s)
   }
+  const period = a.bpm > 0 ? 60 / a.bpm : 0.5
 
-  // Before the first bar: the intro, held (or folded into the first cut when short).
-  let cursor = 0
-  if (bars.length && bars[0].start > 0) {
-    if (bars[0].start >= 1.2) {
-      for (const s of held(a, intensity, 0, bars[0].start))
+  /** A stretch with no beat: held, or cut at the in-between length. */
+  function gap(start: number, end: number) {
+    if (r.gaps === 'hold') {
+      for (const s of held(a, intensity, start, end))
         push(s)
-      cursor = bars[0].start
+      return
+    }
+    const piece = Math.min(MAX_HELD_S, Math.max(r.minCutS, r.midBeats * period))
+    const parts = Math.max(1, Math.round((end - start) / piece))
+    for (let p = 0; p < parts; p++)
+      push(slotOf(a, intensity, start + ((end - start) * p) / parts, start + ((end - start) * (p + 1)) / parts, 0, true))
+  }
+
+  // Which units flash: steady stretches of at least two bars, everywhere or
+  // only where intense. Where the beat is uneven no clip at one speed could
+  // stay on it for a deck's whole run: normal cuts there.
+  const flash = units.map((u) => {
+    if (u.inGap || r.flash === 'off')
+      return false
+    const isSteady = steady(a, u.first, Math.min(a.beats.length - 1, u.first + 7))
+    return r.flash === 'always' ? isSteady : isSteady && u.intensity >= r.intenseFrom
+  })
+  {
+    for (let k = 0; k < units.length;) {
+      if (!flash[k]) {
+        k++
+        continue
+      }
+      let j = k
+      let beats = 0
+      while (j < units.length && flash[j])
+        beats += beatCount(units[j++])
+      if (beats < 8) {
+        for (let x = k; x < j; x++)
+          flash[x] = false
+      }
+      k = j
     }
   }
 
-  // Bar count since the music (re)started, for keeping cuts on phrase lines.
+  // Before the first unit: the intro, held (or folded into the first cut when short).
+  let cursor = 0
+  if (units.length && units[0].start >= 1.2) {
+    gap(0, units[0].start)
+    cursor = units[0].start
+  }
+
+  // Unit count since the music (re)started, for keeping cuts on phrase lines.
   let phraseStart = 0
   let k = 0
-  while (k < bars.length) {
-    const bar = bars[k]
+  while (k < units.length) {
+    const unit = units[k]
     const start = cursor
-    if (bar.inGap) {
+    if (unit.inGap) {
       let j = k
-      while (j + 1 < bars.length && bars[j + 1].inGap)
+      while (j + 1 < units.length && units[j + 1].inGap)
         j++
-      for (const s of held(a, intensity, start, bars[j].end))
-        push(s)
-      cursor = bars[j].end
+      gap(start, units[j].end)
+      cursor = units[j].end
       k = j + 1
       phraseStart = k
       continue
     }
 
+    if (flash[k]) {
+      let j = k
+      while (j + 1 < units.length && flash[j + 1])
+        j++
+      const first = unit.first
+      const last = units[j].last
+      const end = units[j].end
+      // A cut every flashBeats beats, longer if that would be too short to see.
+      const p = periodOver(a, first, last)
+      let step = r.flashBeats
+      while (step * p < Math.max(r.minCutS, 0.25) && step < 16)
+        step *= 2
+      // A beat inside a gap (a bar running into a break) ends the flash cuts: the rest is held.
+      let stop = last + 1
+      for (let i = first; i <= last; i++) {
+        if (beatInGap[i]) {
+          stop = i
+          break
+        }
+      }
+      for (let i = first; i < stop; i += step) {
+        const s = i === first ? start : a.beats[i]
+        const e = i + step < stop ? a.beats[i + step] : stop <= last ? a.beats[stop] : end
+        push({ ...slotOf(a, intensity, s, e, step / 4, false), flash: true })
+      }
+      if (stop <= last)
+        gap(stop === first ? start : a.beats[stop], end)
+      cursor = end
+      k = j + 1
+      continue
+    }
+
     // Look a bar ahead too: a cut that starts calm right before the music
     // lifts should already be short.
-    const ahead = k + 1 < bars.length && !bars[k + 1].inGap ? bars[k + 1].intensity : bar.intensity
-    const barLen = bar.end - bar.start
-    let want = barsFor(Math.max(bar.intensity, (bar.intensity + ahead) / 2), pace)
+    const aheadUnits = byBar ? 1 : 4
+    let ahead = unit.intensity
+    if (k + aheadUnits < units.length && !units[k + aheadUnits].inGap)
+      ahead = units[k + aheadUnits].intensity
+    // A bar counts as four beats here even when a short bar was folded into it.
+    const beatLen = (unit.end - unit.start) / (byBar ? 4 : beatCount(unit))
+    let want = Math.max(r.minBeats, Math.min(r.maxBeats, beatsFor(Math.max(unit.intensity, (unit.intensity + ahead) / 2), r)))
     // Keep cuts within reach in seconds whatever the tempo.
-    while (want > 1 && barLen * want > MAX_CUT_S)
-      want /= 2
-    if (want < 1 && barLen * want < 0.9)
-      want = 1
+    while (want > Math.max(4, r.minBeats) && beatLen * want > MAX_CUT_S)
+      want = Math.floor(want / 2)
+    while (want < r.maxBeats && beatLen * want < r.minCutS)
+      want *= 2
 
-    if (want < 1) {
-      // Half a bar: split it at its third beat.
-      const mid = bar.first + 2 <= bar.last ? a.beats[bar.first + 2] : (bar.start + bar.end) / 2
-      push(slotOf(a, intensity, start, mid, 0.5, false))
-      push(slotOf(a, intensity, mid, bar.end, 0.5, false))
-      cursor = bar.end
+    if (byBar && want < 4) {
+      // Under a bar: split it into pieces of two beats (or one).
+      const chunk = want >= 2 ? 2 : 1
+      for (let i = unit.first; i <= unit.last; i += chunk) {
+        const s = i === unit.first ? start : a.beats[i]
+        const e = i + chunk <= unit.last ? a.beats[i + chunk] : unit.end
+        push(slotOf(a, intensity, s, e, chunk / 4, false))
+      }
+      cursor = unit.end
       k++
       continue
     }
 
+    // In units: whole bars (1, 2, 4, 8…), or beats.
+    let len = byBar ? 2 ** Math.floor(Math.log2(want / 4)) : want
     // On the phrase: a 2-bar cut starts on an even bar, a 4-bar one on a multiple of four.
-    let len = want
-    while (len > 1 && (k - phraseStart) % len !== 0)
-      len /= 2
-    // Stop early at a gap, at a drop, or where the music wants shorter cuts.
+    if (byBar) {
+      while (len > 1 && (k - phraseStart) % len !== 0)
+        len /= 2
+    }
+    // Stop early at a gap, a flash part, a drop, or where the music wants shorter cuts.
+    const per = byBar ? 4 : 1
     let take = 1
-    while (take < len && k + take < bars.length) {
-      const next = bars[k + take]
-      if (next.inGap)
+    while (take < len && k + take < units.length) {
+      const next = units[k + take]
+      if (next.inGap || flash[k + take])
         break
-      if (next.intensity - bars[k + take - 1].intensity >= DROP)
+      if (r.drops && next.intensity - units[k + take - 1].intensity >= DROP)
         break
-      if (barsFor(next.intensity, pace) < take + 1 && barsFor(next.intensity, pace) < len)
+      const nextWants = beatsFor(next.intensity, r) / per
+      if (nextWants < take + 1 && nextWants < len)
         break
       take++
     }
-    // Cuts are 1, 2 or 4 bars: one stopped at three keeps two.
-    if (take === 3)
+    // Bar cuts are 1, 2 or 4 bars: one stopped at three keeps two.
+    if (byBar && take === 3)
       take = 2
-    const end = bars[k + take - 1].end
-    push(slotOf(a, intensity, start, end, take, false))
+    const end = units[k + take - 1].end
+    let beats = 0
+    for (let x = k; x < k + take; x++)
+      beats += beatCount(units[x])
+    push(slotOf(a, intensity, start, end, beats / 4, false))
     cursor = end
     k += take
   }
 
-  // After the last bar: the outro.
+  // After the last unit: the outro.
   if (duration - cursor > 0.05) {
     if (duration - cursor < 1.2 && slots.length) {
       const last = slots[slots.length - 1]
-      slots[slots.length - 1] = slotOf(a, intensity, last.start, duration, last.bars, last.inGap)
+      slots[slots.length - 1] = { ...slotOf(a, intensity, last.start, duration, last.bars, last.inGap), ...(last.flash ? { flash: true } : {}) }
     }
     else {
-      for (const s of held(a, intensity, cursor, duration))
-        push(s)
+      gap(cursor, duration)
     }
   }
-  return mergeTiny(a, intensity, slots)
+  return mergeTiny(a, intensity, slots, Math.min(MIN_CUT_S, r.minCutS))
 }
 
 /** Fold slots too short to show into the one before (or after, for the first). */
-function mergeTiny(a: MusicAnalysis, intensity: number[], slots: Slot[]): Slot[] {
+function mergeTiny(a: MusicAnalysis, intensity: number[], slots: Slot[], min: number): Slot[] {
   const out: Slot[] = []
+  const keep = (s: Slot, from: Slot) => (from.flash ? { ...s, flash: true } : s)
   for (const s of slots) {
-    if (s.end - s.start < MIN_CUT_S && out.length) {
+    if (s.end - s.start < min && out.length) {
       const prev = out[out.length - 1]
-      out[out.length - 1] = slotOf(a, intensity, prev.start, s.end, prev.bars, prev.inGap)
+      out[out.length - 1] = keep(slotOf(a, intensity, prev.start, s.end, prev.bars, prev.inGap), prev)
     }
     else {
       out.push(s)
     }
   }
-  if (out.length > 1 && out[0].end - out[0].start < MIN_CUT_S) {
+  if (out.length > 1 && out[0].end - out[0].start < min) {
     const [first, second] = out
-    out.splice(0, 2, slotOf(a, intensity, first.start, second.end, second.bars, second.inGap))
+    out.splice(0, 2, keep(slotOf(a, intensity, first.start, second.end, second.bars, second.inGap), second))
   }
   return out
+}
+
+/**
+ * The decks' runs in flash parts: each of `decks` lanes plays one clip for
+ * deckBars bars, then the next, the lanes' changes staggered so that only
+ * one changes at a time and the others cover for it while it does. Each
+ * run is a slot of its own for the planner, so its clip is fitted (and
+ * nudged, and phase-aligned) over the whole run exactly like a normal cut:
+ * whichever deck is on top shows a stroke bottoming out on the beat.
+ */
+export function laneRunSlots(a: MusicAnalysis, display: readonly Slot[], r: Rules): Slot[] {
+  const intensity = beatIntensity(a)
+  const out: Slot[] = []
+  const G = Math.max(1, r.deckBars * 4)
+  const L = Math.max(2, r.decks)
+  for (let i = 0; i < display.length;) {
+    if (!display[i].flash) {
+      i++
+      continue
+    }
+    let j = i
+    while (j + 1 < display.length && display[j + 1].flash)
+      j++
+    const R0 = display[i].start
+    const R1 = display[j].end
+    i = j + 1
+    const all: number[] = []
+    a.beats.forEach((t, b) => {
+      if (t >= R0 - 1e-6 && t < R1 - 1e-6)
+        all.push(b)
+    })
+    // One clip at one speed can't follow a tempo change: where the beat
+    // clearly changes speed (for at least two beats, at least 8 beats on
+    // from the last change), every deck starts a new run.
+    const step = (b: number) => a.beats[all[b]] - a.beats[all[b - 1]]
+    const parts = [0]
+    for (let b = 5; b + 1 < all.length; b++) {
+      const ref = median([step(b - 4), step(b - 3), step(b - 2), step(b - 1)])
+      const off = (x: number) => Math.abs(Math.log(x / ref)) > 0.15
+      if (off(step(b)) && off(step(b + 1)) && b - parts[parts.length - 1] >= 8)
+        parts.push(b)
+    }
+    parts.push(all.length)
+    for (let p = 0; p + 1 < parts.length; p++)
+      lanesOver(p === 0 ? R0 : a.beats[all[parts[p]]], p + 2 < parts.length ? a.beats[all[parts[p + 1]]] : R1, all.slice(parts[p], parts[p + 1]))
+  }
+  return out
+
+  /** Staggered runs for every deck over [R0, R1), whose beats are `idx`. */
+  function lanesOver(R0: number, R1: number, idx: number[]) {
+    for (let lane = 0; lane < L; lane++) {
+      const off = Math.round((lane * G) / L)
+      const cuts = [R0]
+      for (let b = off; b < idx.length; b += G) {
+        const t = a.beats[idx[b]]
+        if (t > R0 + 1e-6)
+          cuts.push(t)
+      }
+      // A last run shorter than half a run joins the one before it.
+      if (cuts.length > 1) {
+        const lastBeats = idx.filter(b => a.beats[b] >= cuts[cuts.length - 1] - 1e-6).length
+        if (lastBeats < G / 2)
+          cuts.pop()
+      }
+      cuts.push(R1)
+      for (let c = 0; c + 1 < cuts.length; c++)
+        out.push({ ...slotOf(a, intensity, cuts[c], cuts[c + 1], r.deckBars, false), lane })
+    }
+  }
 }

@@ -138,8 +138,13 @@ describe('projects', () => {
     assert.equal(p.cuts.length, 2)
     assert.equal(p.cuts[0].start, 0)
     assert.equal(p.settings.mode, 'revideo')
-    assert.equal(p.settings.pace, 'frantic')
-    assert.equal(p.settings.nudge, 0.25)
+    // 0.1.0's pace and nudge become rules: frantic's, with the nudge held to its range, so Custom.
+    assert.equal(p.settings.rules.intenseBeats, 2)
+    assert.equal(p.settings.rules.nudge, 0.25)
+    assert.equal(p.settings.pace, 'custom')
+    // Cuts saved before decks get them in turn, each its own planned cut.
+    assert.deepEqual(p.cuts.map(c => c.lane), [0, 1])
+    assert.equal(p.shots.length, 2)
     assert.equal(p.settings.fill, DEFAULT_SETTINGS.fill)
   })
 

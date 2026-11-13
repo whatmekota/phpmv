@@ -33,6 +33,17 @@ export const CSS = `
 .phpmv-input { height: 30px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-900, transparent); color: var(--text); font: inherit; min-width: 0; }
 .phpmv-input:focus { outline: none; border-color: var(--accent); }
 .phpmv-narrow { flex: 0 0 64px; }
+.phpmv-val { min-width: 44px; text-align: right; }
+.phpmv-grid2, .phpmv-grid3 { display: grid; gap: 6px; }
+.phpmv-grid2 { grid-template-columns: 1fr 1fr; }
+.phpmv-grid3 { grid-template-columns: 1fr 1fr 1fr; }
+.phpmv-more { display: flex; flex-direction: column; gap: 8px; }
+.phpmv-more > summary { cursor: pointer; color: var(--accent); }
+.phpmv-more[open] { padding-bottom: 4px; }
+.phpmv-more h4 { margin: 12px 0 0; font-size: 12px; font-weight: 600; }
+.phpmv-more p.phpmv-hint, .phpmv-card > p.phpmv-hint { margin: 0; }
+.phpmv-fx { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 64px auto; gap: 6px; align-items: center; }
+.phpmv-ms { width: 64px; }
 .phpmv-range { flex: 1; accent-color: var(--accent); }
 .phpmv-check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
 .phpmv-check input { accent-color: var(--accent); }
@@ -72,6 +83,8 @@ export const CSS = `
 .phpmv-screen { position: absolute; inset: 0; }
 .phpmv-deck { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
 .phpmv-deck.phpmv-on { z-index: 3; }
+.phpmv-deck.phpmv-under { z-index: 2; }
+.phpmv-flash { position: absolute; inset: 0; z-index: 4; opacity: 0; pointer-events: none; background: #fff; }
 .phpmv-screen.phpmv-fill .phpmv-deck { object-fit: cover; }
 .phpmv-screen-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 5; color: rgba(255,255,255,.7); pointer-events: none; text-align: center; padding: 16px; }
 .phpmv-screen-note[hidden] { display: none; }
@@ -83,11 +96,12 @@ export const CSS = `
 .phpmv-follow.phpmv-following::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #3ecf8e; margin-right: 6px; box-shadow: 0 0 0 3px color-mix(in srgb, #3ecf8e 25%, transparent); }
 
 /* The timeline: a block per cut, the clip's thumbnail with its colour along the bottom. */
-.phpmv-tl { position: relative; height: 84px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); flex: none; }
+.phpmv-tl { position: relative; height: 96px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); flex: none; }
 .phpmv-tl-track { position: relative; height: 100%; min-width: 100%; }
 .phpmv-tick { position: absolute; top: 0; height: 100%; padding: 1px 0 0 3px; border-left: 1px dashed color-mix(in srgb, var(--text) 14%, transparent); font-size: 10px; color: color-mix(in srgb, var(--text) 50%, transparent); pointer-events: none; font-variant-numeric: tabular-nums; }
 .phpmv-block { position: absolute; top: 18px; bottom: 8px; padding: 0; border: 0; border-radius: 4px; cursor: pointer; color: #fff; background-color: hsl(var(--hue) 45% 32%); background-size: cover; background-position: center; box-shadow: inset 0 -5px 0 hsl(var(--hue) 75% 58%); display: flex; align-items: flex-start; justify-content: flex-end; }
 .phpmv-block:hover { filter: brightness(1.15); }
+.phpmv-block.phpmv-run { top: calc(18px + (100% - 26px) * var(--row) / var(--rows)); bottom: auto; height: calc((100% - 26px) / var(--rows) - 2px); box-shadow: inset 0 -3px 0 hsl(var(--hue) 75% 58%); }
 .phpmv-block.phpmv-held { box-shadow: inset 0 -5px 0 hsl(var(--hue) 20% 55%); }
 .phpmv-block.phpmv-sel { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
 .phpmv-block svg { margin: 3px; filter: drop-shadow(0 0 2px rgba(0,0,0,.8)); }

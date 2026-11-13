@@ -5,13 +5,17 @@ import type { Project, Settings } from './project'
 import type { Action, ClipProfile } from './strokes'
 import type { Target } from './targets'
 import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
-import { placeCuts } from './cuts'
+import type { Cue } from './fx'
+import { downbeats, laneRunSlots, placeCuts } from './cuts'
+import { scheduleFx } from './fx'
+import { assignLanes } from './lanes'
 import { createPlayer } from './player'
 import { plan, repick } from './planner'
 import { filterPool, needsSize } from './pool'
 import { DEFAULT_SETTINGS, parseProjects, readSettings, upsert } from './project'
+import { PRESETS } from './rules'
 import { newSeed, rng } from './rng'
-import { analysisFromScript, chooseBeats } from './scriptBeats'
+import { analysisFromScript, beatStrokes, chooseBeats } from './scriptBeats'
 import { funscript, stitch } from './stitch'
 import { cleanActions, profileClip, strokesOf } from './strokes'
 import { targetsFor } from './targets'
@@ -46,9 +50,12 @@ export interface AppState {
   analysis: MusicAnalysis | null
   /** Where the beats came from. */
   beatsFrom: 'audio' | 'script' | null
+  /** The plan: what locks and swaps act on (see Project.shots). */
+  shots: Cut[]
+  /** The cuts as shown, each with its deck. */
   cuts: Cut[]
   seed: number
-  /** The cut picked in the timeline, or -1. */
+  /** The planned cut (shot) picked in the timeline, or -1. */
   selected: number
   busy: Busy | null
   /** The open project, if any. */
@@ -94,6 +101,7 @@ export function createApp(ctx: PluginContext) {
     pmv: null,
     analysis: null,
     beatsFrom: null,
+    shots: [],
     cuts: [],
     seed: newSeed(),
     selected: -1,
@@ -116,6 +124,8 @@ export function createApp(ctx: PluginContext) {
   /** What the analysis was made from, so it's redone only when that changes. */
   let analysisKey = ''
   let musicActions: Action[] | null = null
+  /** The cuts' places as shown, and the planner's slots (the cuts outside flash parts, and the decks' runs in them). */
+  let display: Slot[] = []
   let slots: Slot[] = []
   let targets: Target[] = []
   let clips: ClipProfile[] = []
@@ -210,13 +220,13 @@ export function createApp(ctx: PluginContext) {
     if (!id)
       return null
     const pref = st.settings.beats
-    const key = `pmv:${id}:${pref}`
+    const key = `pmv:${id}:${pref}:${st.settings.skip}`
     if (analysisKey === key && st.analysis)
       return st.analysis
     const all = await videos()
     const v = all.find(x => x.id === id)
     const actions = await pmvScript()
-    const fromScript = actions ? analysisFromScript(actions, v?.durationS ?? 0) : null
+    const fromScript = actions ? analysisFromScript(actions, v?.durationS ?? 0, st.settings.skip) : null
     let fromAudio: MusicAnalysis | null = null
     if (pref !== 'script' || !fromScript) {
       setBusy('Finding the beats in its soundtrack…', 0)
@@ -287,15 +297,24 @@ export function createApp(ctx: PluginContext) {
       ref = musicScript(a)
     else if (s.mode === 'revideo')
       ref = await pmvScript()
-    slots = placeCuts(a, s.pace)
-    targets = targetsFor(slots, ref ? strokesOf(ref, { minAmp: 6 }) : null)
+    const r = s.rules
+    // The device's strokes are the targets: the music's script as made, or
+    // the PMV's read as beats (short flicks skipped, off-beats folded).
+    const refStrokes = !ref ? null : s.mode === 'revideo' ? beatStrokes(ref, s.skip) : strokesOf(ref, { minAmp: 6 })
+    display = placeCuts(a, r)
+    const runs = laneRunSlots(a, display, r)
+    slots = [...display.filter(d => !d.flash), ...runs].sort((x, y) => x.start - y.start || (x.lane ?? -1) - (y.lane ?? -1))
+    targets = targetsFor(slots, refStrokes, r)
     clips = await loadPool(seed)
     if (!clips.length)
       throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
   }
 
   function planInput(seed: number, keep?: Cut[]) {
-    return { slots, targets, clips, seed, fit: { maxNudge: st.settings.nudge }, keep }
+    const r = st.settings.rules
+    // Runs on several decks play at once: none of them may share a video.
+    const flash = slots.some(x => x.lane !== undefined)
+    return { slots, targets, clips, seed, fit: { maxNudge: r.nudge }, keep, repeatAfter: flash ? Math.max(r.repeatAfter, r.decks - 1) : r.repeatAfter }
   }
 
   async function run(what: string, fn: (gen: number) => Promise<void>) {
@@ -315,15 +334,40 @@ export function createApp(ctx: PluginContext) {
     }
   }
 
-  function setCuts(cuts: Cut[]) {
-    st.cuts = cuts
+  /** A new plan (or a changed part of one): the cuts as shown follow from it. */
+  function setShots(shots: Cut[], cuts?: Cut[]) {
+    st.shots = shots
+    st.cuts = cuts ?? assignLanes(display, shots, st.settings.rules.decks)
     clipActions.clear()
-    if (st.selected >= cuts.length)
+    if (st.selected >= shots.length)
       st.selected = -1
-    player.setCuts(cuts)
+    player.setCuts(st.cuts)
+    scheduleTransitions()
     if (ext?.active && st.settings.device === 'clips')
       refollow()
     changed()
+  }
+
+  // ─── Transitions ─────────────────────────────────────────────────────────
+  function scheduleTransitions() {
+    const a = st.analysis
+    const downs = a ? new Set(downbeats(a).map(i => Math.round(a.beats[i] * 100))) : null
+    const cues: Cue[] = st.cuts.map((c, i) => {
+      const slot = display.find(d => Math.abs(d.start - c.start) < 0.03)
+      const prev = st.cuts[i - 1]
+      const shot = c.shot !== undefined ? st.shots[c.shot] : undefined
+      return {
+        start: c.start,
+        energy: slot?.energy ?? 0.5,
+        downbeat: downs ? downs.has(Math.round(c.start * 100)) || downs.has(Math.round(c.start * 100) - 1) || downs.has(Math.round(c.start * 100) + 1) : c.bars >= 1,
+        afterBreak: !!prev && prev.bars === 0 && c.bars > 0,
+        flash: slot?.flash ?? shot?.lane !== undefined,
+      }
+    })
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e0559a'
+    const t = st.settings.fx
+    player.setFx(scheduleFx(cues, t, st.seed, reduced), t.flashColor === 'accent' ? accent : '#fff')
   }
 
   async function makePlan(seed: number) {
@@ -334,15 +378,15 @@ export function createApp(ctx: PluginContext) {
       setBusy('Planning the cuts…')
       // Let the page paint the notice before the (synchronous) planning.
       await new Promise(r => setTimeout(r, 30))
-      const cuts = plan(planInput(seed, st.cuts.filter(c => c.locked)))
+      const shots = plan(planInput(seed, st.shots.filter(c => c.locked)))
       st.seed = seed
       repicks.clear()
       // The sound already loaded (the song picked, or an earlier plan) stays where it is.
       const loaded = !player.state().empty
-      setCuts(cuts)
+      setShots(shots)
       if (!loaded)
         await loadPlayer()
-      if (!cuts.length)
+      if (!shots.length)
         ctx.ui.toast('No clip fits these cuts.', { tone: 'error' })
     })
   }
@@ -498,6 +542,9 @@ export function createApp(ctx: PluginContext) {
 
     setSettings(patch: Partial<Settings>) {
       const before = st.settings
+      // Picking a preset sets its rules; changing a rule makes the pace Custom (readSettings).
+      if (patch.pace && patch.pace !== 'custom')
+        patch = { ...patch, rules: PRESETS[patch.pace] }
       st.settings = readSettings({ ...st.settings, ...patch })
       saveSettings()
       if (patch.fill !== undefined)
@@ -505,6 +552,7 @@ export function createApp(ctx: PluginContext) {
       // A new mode means another song: what was planned no longer plays.
       if (st.settings.mode !== before.mode) {
         app.stop()
+        st.shots = []
         st.cuts = []
         st.selected = -1
         st.project = null
@@ -513,6 +561,8 @@ export function createApp(ctx: PluginContext) {
         player.unload()
         void loadPlayer().catch(() => {})
       }
+      if (patch.fx)
+        scheduleTransitions()
       if (st.settings.device !== before.device) {
         musicActions = null
         if (ext?.active)
@@ -532,6 +582,7 @@ export function createApp(ctx: PluginContext) {
       st.song = { name: file.name, size: file.size }
       st.songLoaded = true
       if (!want) {
+        st.shots = []
         st.cuts = []
         st.selected = -1
         st.project = null
@@ -553,6 +604,7 @@ export function createApp(ctx: PluginContext) {
       pmvHandle = null
       pmvActions = null
       st.pmv = id
+      st.shots = []
       st.cuts = []
       st.selected = -1
       st.project = null
@@ -571,14 +623,15 @@ export function createApp(ctx: PluginContext) {
     },
 
     toggleLock(i: number) {
-      const c = st.cuts[i]
+      const c = st.shots[i]
       if (!c)
         return
-      const cuts = [...st.cuts]
-      cuts[i] = { ...c, locked: !c.locked }
-      if (!cuts[i].locked)
-        delete cuts[i].locked
-      setCuts(cuts)
+      const shots = [...st.shots]
+      shots[i] = { ...c, locked: !c.locked }
+      if (!shots[i].locked)
+        delete shots[i].locked
+      // The cuts as shown don't change: only what a reshuffle may touch.
+      setShots(shots, st.cuts)
     },
 
     async another(i: number) {
@@ -589,14 +642,14 @@ export function createApp(ctx: PluginContext) {
           return
         const attempt = (repicks.get(i) ?? 0) + 1
         repicks.set(i, attempt)
-        const c = repick(planInput(st.seed), st.cuts, i, attempt)
+        const c = repick(planInput(st.seed), st.shots, i, attempt)
         if (!c) {
           ctx.ui.toast('No other clip fits this cut.')
           return
         }
-        const cuts = [...st.cuts]
-        cuts[i] = c
-        setCuts(cuts)
+        const shots = [...st.shots]
+        shots[i] = c
+        setShots(shots)
       })
     },
 
@@ -625,8 +678,9 @@ export function createApp(ctx: PluginContext) {
       sendUpdate()
     },
 
+    /** Play from planned cut (or deck run) i. */
     playFrom(i: number) {
-      const c = st.cuts[i]
+      const c = st.shots[i]
       if (!c)
         return
       player.seek(c.start)
@@ -681,6 +735,7 @@ export function createApp(ctx: PluginContext) {
         song: st.settings.mode === 'make' ? st.song : null,
         pmv: st.settings.mode === 'revideo' ? st.pmv : null,
         duration: player.state().duration || st.cuts[st.cuts.length - 1].end,
+        shots: st.shots,
         cuts: st.cuts,
       }
       await ctx.storage.set('projects', upsert(list, p))
@@ -707,6 +762,7 @@ export function createApp(ctx: PluginContext) {
       st.project = { id: p.id, name: p.name }
       st.selected = -1
       clips = []
+      display = []
       repicks.clear()
       if (p.settings.mode === 'revideo' && p.pmv) {
         pmvHandle?.close()
@@ -715,9 +771,8 @@ export function createApp(ctx: PluginContext) {
         st.pmv = p.pmv
         st.analysis = null
         analysisKey = ''
-        st.cuts = p.cuts
         player.unload()
-        changed()
+        setShots(p.shots, p.cuts)
         await run('Opening the project', async () => {
           await pmvAnalysis()
           await loadPlayer()
@@ -725,7 +780,7 @@ export function createApp(ctx: PluginContext) {
       }
       else if (p.song) {
         const same = songFile && songFile.name === p.song.name && songFile.size === p.song.size
-        st.cuts = p.cuts
+        setShots(p.shots, p.cuts)
         if (same) {
           await loadPlayer()
         }

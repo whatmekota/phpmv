@@ -1,28 +1,29 @@
+import type { FxPlay } from './fx'
 import type { Cut } from './planner'
 import type { MediaHandle } from './types'
-import { correction, cutIndexAt, prerollFrom, sourceTimeAt, window } from './schedule'
+import { correction, cutIndexAt, sourceTimeAt } from './schedule'
 
 /**
- * The PMV player: an audio element as the master clock, and three stacked
+ * The PMV player: an audio element as the master clock, and a few stacked
  * <video> elements ("decks") taking turns with the picture.
  *
- * Every frame the player looks at the audio's time and makes sure the cut
- * playing and the next two each have a deck: its clip opened (a MediaHandle,
- * only for these few cuts), parked at its start and decoded. The next cut's
- * deck starts playing PREROLL early, underneath, so when its cut comes it is
- * already moving: the switch is only a change of which deck is on top, never
- * a black frame. If a deck isn't ready when its cut comes, the one before
- * stays up a little longer (a held frame is better than black).
+ * Every cut as shown names its deck (lanes.ts). Each deck follows its own
+ * next cut (or the one it shows now) all the time: where that cut's clip
+ * would be at this moment of the song, at its speed. So a deck that shows a
+ * run of one clip beat after beat (flash cuts) simply keeps playing, never
+ * sought, and a deck whose next cut is another clip changes over while it
+ * is hidden: if its cut is still a while off it parks LEAD before the cut's
+ * start and waits there, then plays into it. A cut is then only a change of
+ * which deck is on top; if that deck isn't ready, the one before stays up
+ * a moment longer (a held frame is better than black).
  *
- * The deck on top follows the audio: a small drift bends its speed (±5%), a
- * large one (a seek, a stall) is sought.
+ * A small drift bends a deck's speed (±5%), a large one is sought. Only
+ * the clips the decks are on are open (MediaHandles), a handful at most.
  */
 
-/** How early the next cut's clip starts moving underneath, seconds of song. */
-const PREROLL = 0.3
-/** Cuts that have a deck: the one playing and this many after it. */
-const AHEAD = 2
-const DECKS = 3
+/** How long before its cut a deck that had to change clip starts playing, seconds of song. */
+const LEAD = 0.5
+export const MAX_DECKS = 4
 
 export interface PlayerDeps {
   open: (video: string) => Promise<MediaHandle | null>
@@ -45,11 +46,11 @@ export interface PlayerState {
 
 interface Deck {
   el: HTMLVideoElement
-  /** The cut it holds, or -1. */
-  cut: number
   video: string | null
-  /** Started playing ahead of its cut. */
-  primed: boolean
+  /** The cut it follows, or -1. */
+  cut: number
+  /** Parked (paused at its lead-in) for this cut. */
+  parkedFor: number
 }
 
 interface Open { handle: MediaHandle | null, pending: boolean }
@@ -58,8 +59,10 @@ export interface Player {
   readonly el: HTMLElement
   /** Load a song (a URL an <audio> plays) and the cuts to show over it. */
   load: (audioSrc: string, cuts: readonly Cut[], duration: number) => void
-  /** New cuts for the same song (a cut re-picked, locked…): decks that hold changed cuts reload. */
+  /** New cuts for the same song: the decks follow them from the next frame. */
   setCuts: (cuts: readonly Cut[]) => void
+  /** The transition for each cut (same order as the cuts), and the flash colour. */
+  setFx: (fx: readonly (readonly FxPlay[])[], flashColor: string) => void
   setFill: (fill: boolean) => void
   play: () => Promise<void>
   pause: () => void
@@ -82,19 +85,21 @@ export function createPlayer(deps: PlayerDeps): Player {
   audio.preload = 'auto'
   const note = document.createElement('div')
   note.className = 'phpmv-screen-note'
-  box.append(note)
+  const flashLayer = document.createElement('div')
+  flashLayer.className = 'phpmv-flash'
+  box.append(flashLayer, note)
 
   const decks: Deck[] = []
-  for (let i = 0; i < DECKS; i++) {
+  for (let i = 0; i < MAX_DECKS; i++) {
     const el = document.createElement('video')
     el.muted = true
     el.playsInline = true
     el.preload = 'auto'
     el.disablePictureInPicture = true
     el.className = 'phpmv-deck'
-    const deck: Deck = { el, cut: -1, video: null, primed: false }
+    const deck: Deck = { el, video: null, cut: -1, parkedFor: -1 }
     el.addEventListener('error', () => {
-      // Emptying a deck (release) can report an error too: only a real clip counts.
+      // Emptying a deck can report an error too: only a real clip counts.
       if (!deck.video || !el.getAttribute('src'))
         return
       deps.unplayable(deck.video, el.error?.message || 'it would not play')
@@ -102,13 +107,20 @@ export function createPlayer(deps: PlayerDeps): Player {
       release(deck)
     })
     decks.push(deck)
-    box.append(el)
+    box.prepend(el)
   }
 
   let cuts: readonly Cut[] = []
+  /** Per deck, the indices of its cuts, in order. */
+  let byLane: number[][] = []
+  let fx: readonly (readonly FxPlay[])[] = []
+  let flashColor = '#fff'
   let duration = 0
   let rate = 1
   let shown: Deck | null = null
+  let shownCut = -1
+  /** The deck a crossfade is fading out, kept on its cut until it's gone. */
+  let fading: { deck: Deck, cut: number, until: number } | null = null
   let raf = 0
   let lastEmit = 0
   let lastCut = -2
@@ -123,7 +135,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     time: audio.currentTime || 0,
     duration: duration || audio.duration || 0,
     playing: !audio.paused && !audio.ended,
-    cut: shown ? shown.cut : -1,
+    cut: shownCut,
     empty: !audio.src,
     rate,
   })
@@ -136,6 +148,11 @@ export function createPlayer(deps: PlayerDeps): Player {
   function setNote(text: string) {
     note.textContent = text
     note.hidden = !text
+  }
+
+  function index(list: readonly Cut[]) {
+    byLane = Array.from({ length: MAX_DECKS }, () => [])
+    list.forEach((c, i) => byLane[Math.min(MAX_DECKS - 1, c.lane ?? i % 3)].push(i))
   }
 
   // ─── Clips ───────────────────────────────────────────────────────────────
@@ -173,11 +190,14 @@ export function createPlayer(deps: PlayerDeps): Player {
     return null
   }
 
-  /** Close what no deck and no upcoming cut needs. */
-  function closeUnused(wanted: Set<string>) {
+  /** Close what no deck is on. */
+  function closeUnused() {
+    const wanted = new Set<string>()
     for (const d of decks) {
       if (d.video)
         wanted.add(d.video)
+      if (d.cut >= 0 && cuts[d.cut])
+        wanted.add(cuts[d.cut].video)
     }
     for (const [video, o] of opens) {
       if (wanted.has(video) || o.pending)
@@ -189,7 +209,7 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   function release(d: Deck) {
     d.cut = -1
-    d.primed = false
+    d.parkedFor = -1
     d.video = null
     d.el.pause()
     d.el.removeAttribute('src')
@@ -198,30 +218,69 @@ export function createPlayer(deps: PlayerDeps): Player {
       shown = null
   }
 
-  function assign(d: Deck, index: number, now: number, current: boolean): boolean {
-    const cut = cuts[index]
-    const h = handleFor(cut.video)
-    if (!h)
-      return false
-    if (d.video !== cut.video) {
-      d.el.src = h.url
-      d.video = cut.video
+  /** The deck's cut now: the first of its cuts that hasn't ended, or -1. */
+  function laneCut(lane: number, t: number): number {
+    const list = byLane[lane]
+    let lo = 0
+    let hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (cuts[list[mid]].end <= t + 1e-6)
+        lo = mid + 1
+      else
+        hi = mid
     }
-    d.cut = index
-    d.primed = false
-    d.el.pause()
-    d.el.playbackRate = cut.rate * rate
-    const park = current ? sourceTimeAt(cut, now) : prerollFrom(cut, PREROLL) ?? cut.from
-    d.el.currentTime = Math.max(0, park)
-    return true
+    return lo < list.length ? list[lo] : -1
   }
 
-  function showDeck(d: Deck) {
-    if (shown === d)
+  // ─── Transitions ─────────────────────────────────────────────────────────
+  function playFx(d: Deck, prev: Deck | null, list: readonly FxPlay[]) {
+    for (const f of list) {
+      const s = f.strength
+      const opts = { duration: f.ms, easing: 'ease-out' }
+      if (f.kind === 'flash') {
+        flashLayer.style.background = flashColor
+        flashLayer.animate([{ opacity: 0.85 * s }, { opacity: 0 }], opts)
+      }
+      else if (f.kind === 'strobe') {
+        flashLayer.style.background = flashColor
+        flashLayer.animate([{ opacity: 0.8 * s }, { opacity: 0, offset: 0.25 }, { opacity: 0.8 * s, offset: 0.5 }, { opacity: 0 }], { duration: f.ms })
+      }
+      else if (f.kind === 'zoom') {
+        d.el.animate([{ transform: `scale(${1 + 0.18 * s})` }, { transform: 'scale(1)' }], opts)
+      }
+      else if (f.kind === 'shake') {
+        const x = 14 * s
+        d.el.animate([{ transform: `translate(${x}px, ${-x / 2}px)` }, { transform: `translate(${-x}px, ${x / 3}px)` }, { transform: `translate(${x / 2}px, 0)` }, { transform: 'none' }], { duration: f.ms })
+      }
+      else if (f.kind === 'rgb') {
+        const x = Math.round(10 * s)
+        d.el.animate([{ filter: `drop-shadow(${x}px 0 rgba(255,0,60,.85)) drop-shadow(${-x}px 0 rgba(0,220,255,.85))` }, { filter: 'none' }], opts)
+      }
+      else if (f.kind === 'blur') {
+        d.el.animate([{ filter: `blur(${(10 * s).toFixed(1)}px)`, transform: `translateX(${-24 * s}px)` }, { filter: 'blur(0px)', transform: 'none' }], opts)
+      }
+      else if (f.kind === 'fade' && prev && prev !== d) {
+        fading = { deck: prev, cut: prev.cut, until: performance.now() + f.ms }
+        prev.el.classList.add('phpmv-under')
+        const a = d.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: f.ms })
+        a.onfinish = () => prev.el.classList.remove('phpmv-under')
+        a.oncancel = a.onfinish
+      }
+    }
+  }
+
+  function showDeck(d: Deck, cut: number) {
+    if (shown === d && shownCut === cut)
       return
+    const prev = shown
     shown = d
+    shownCut = cut
     for (const x of decks)
       x.el.classList.toggle('phpmv-on', x === d)
+    const list = fx[cut]
+    if (list?.length && prev && !audio.paused)
+      playFx(d, prev, list)
   }
 
   // ─── The frame loop ──────────────────────────────────────────────────────
@@ -232,87 +291,84 @@ export function createPlayer(deps: PlayerDeps): Player {
       return
     const t = audio.currentTime
     const playing = !audio.paused && !audio.ended
-    const i = Math.max(0, cutIndexAt(cuts, t))
-    const want = window(cuts, i, AHEAD).filter(k => !failed.has(cuts[k].video))
 
-    // Decks holding cuts no longer wanted are free, except the one on screen
-    // until the cut playing has a deck that can take over.
-    const current = decks.find(d => d.cut === i)
-    const currentReady = !!current && current.el.readyState >= 2
-    for (const d of decks) {
-      if (d.cut >= 0 && !want.includes(d.cut) && !(d === shown && !currentReady))
-        d.cut = -1
-    }
-    for (const k of want) {
-      if (decks.some(d => d.cut === k))
-        continue
-      const free = decks.find(d => d.cut < 0 && d !== shown) ?? decks.find(d => d.cut < 0)
-      if (!free)
-        break
-      assign(free, k, t, k === i)
-    }
-
-    const cur = decks.find(d => d.cut === i)
-    if (cur && cur.el.readyState >= 2)
-      showDeck(cur)
-
-    for (const d of decks) {
-      if (d.cut < 0) {
+    const now = performance.now()
+    decks.forEach((d, lane) => {
+      let ci = laneCut(lane, t)
+      // On screen (or fading out under the next): it stays on the cut it
+      // shows, playing on, until another deck has taken over.
+      if (d === shown && shownCut >= 0 && cuts[shownCut]?.lane === lane)
+        ci = shownCut
+      else if (fading && fading.deck === d && now < fading.until)
+        ci = fading.cut
+      d.cut = ci
+      if (ci < 0 || failed.has(cuts[ci].video)) {
         if (d !== shown || !playing)
           d.el.pause()
-        continue
+        return
       }
-      const cut = cuts[d.cut]
-      if (d === shown && d.cut === i) {
-        // On screen: follow the audio.
-        const expected = sourceTimeAt(cut, t)
-        const drift = d.el.currentTime - expected
-        if (!playing) {
-          if (!d.el.paused)
-            d.el.pause()
-          if (Math.abs(drift) > 0.04 && !d.el.seeking)
-            d.el.currentTime = Math.max(0, expected)
-          continue
+      const cut = cuts[ci]
+      const h = handleFor(cut.video)
+      if (!h)
+        return
+      const expected = sourceTimeAt(cut, t)
+      let jump = false
+      if (d.video !== cut.video) {
+        d.el.src = h.url
+        d.video = cut.video
+        d.parkedFor = -1
+        jump = true
+      }
+      else if (!d.el.seeking && Math.abs(d.el.currentTime - expected) > 0.25 && d.parkedFor !== ci) {
+        jump = true
+      }
+      const waitFrom = cut.start - LEAD
+      // Changing over well before its cut: park at the lead-in, hidden, and wait.
+      if ((jump || d.parkedFor === ci) && t < waitFrom && d !== shown) {
+        if (d.parkedFor !== ci) {
+          d.el.currentTime = Math.max(0, sourceTimeAt(cut, waitFrom))
+          d.parkedFor = ci
         }
-        const c = correction(drift)
-        if (c.seek && !d.el.seeking)
-          d.el.currentTime = Math.max(0, expected)
-        d.el.playbackRate = cut.rate * rate * c.factor
-        if (d.el.paused)
-          d.el.play().catch(() => {})
-      }
-      else if (d === shown) {
-        // Held over: the cut playing isn't ready yet; keep this one moving.
-        if (playing && d.el.paused)
-          d.el.play().catch(() => {})
-        if (!playing)
-          d.el.pause()
-      }
-      else if (d.cut === i + 1 && playing && cut.start - t <= PREROLL && d.el.readyState >= 2) {
-        if (!d.primed) {
-          const at = sourceTimeAt(cut, t)
-          if (at >= 0 && Math.abs(d.el.currentTime - at) > 0.08)
-            d.el.currentTime = at
-          d.el.playbackRate = cut.rate * rate
-          d.el.play().catch(() => {})
-          d.primed = true
-        }
-      }
-      else if (!d.el.paused) {
         d.el.pause()
-        d.primed = false
+        return
       }
+      d.parkedFor = -1
+      if (expected < 0) {
+        // The cut starts so near the clip's start there's no lead-in: wait at 0.
+        if (d.el.currentTime > 0.05 && !d.el.seeking)
+          d.el.currentTime = 0
+        d.el.pause()
+        return
+      }
+      if (jump)
+        d.el.currentTime = expected
+      if (!playing) {
+        d.el.pause()
+        if (!d.el.seeking && Math.abs(d.el.currentTime - expected) > 0.04)
+          d.el.currentTime = expected
+        return
+      }
+      const c = correction(d.el.currentTime - expected)
+      if (c.seek && !d.el.seeking)
+        d.el.currentTime = expected
+      d.el.playbackRate = cut.rate * rate * c.factor
+      if (d.el.paused)
+        d.el.play().catch(() => {})
+    })
+
+    const i = cutIndexAt(cuts, t)
+    if (i >= 0) {
+      const cut = cuts[i]
+      const d = decks[Math.min(MAX_DECKS - 1, cut.lane ?? 0)]
+      if (d.video === cut.video && d.el.readyState >= 2 && !failed.has(cut.video))
+        showDeck(d, i)
     }
 
-    const wanted = new Set(want.map(k => cuts[k].video))
-    closeUnused(wanted)
-
+    closeUnused()
     setNote(shown ? '' : 'Loading the clips…')
-    const now = performance.now()
-    const cutNow = shown ? shown.cut : -1
-    if (now - lastEmit > 250 || cutNow !== lastCut) {
+    if (now - lastEmit > 250 || shownCut !== lastCut) {
       lastEmit = now
-      lastCut = cutNow
+      lastCut = shownCut
       emit()
     }
   }
@@ -326,7 +382,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     for (const d of decks)
       release(d)
     shown = null
-    closeUnused(new Set())
+    shownCut = -1
+    for (const x of decks)
+      x.el.classList.remove('phpmv-on')
+    closeUnused()
   }
 
   audio.addEventListener('play', emit)
@@ -348,6 +407,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       resetDecks()
       failed.clear()
       cuts = list
+      index(list)
       duration = dur
       if (audio.src !== src)
         audio.src = src
@@ -357,20 +417,16 @@ export function createPlayer(deps: PlayerDeps): Player {
       emit()
     },
     setCuts(list) {
-      const before = cuts
       cuts = list
-      // A deck whose cut changed reloads on the next frame.
-      for (const d of decks) {
-        if (d.cut >= 0 && before[d.cut] !== list[d.cut]) {
-          d.cut = -1
-          d.primed = false
-        }
-      }
-      if (shown && shown.cut < 0)
-        shown = null
+      index(list)
+      shownCut = -1
       if (!list.length)
         setNote('Plan a PMV to see it here.')
       emit()
+    },
+    setFx(list, color) {
+      fx = list
+      flashColor = color
     },
     setFill(fill) {
       box.classList.toggle('phpmv-fill', fill)
@@ -395,8 +451,6 @@ export function createPlayer(deps: PlayerDeps): Player {
       if (!audio.src)
         return
       audio.currentTime = Math.max(0, Math.min(t, (duration || audio.duration || t) - 0.05))
-      for (const d of decks)
-        d.primed = false
       emit()
     },
     setRate(r) {
@@ -417,6 +471,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       audio.removeAttribute('src')
       audio.load()
       cuts = []
+      index([])
       resetDecks()
       setNote('Plan a PMV to see it here.')
       emit()

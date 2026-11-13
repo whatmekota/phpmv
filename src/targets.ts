@@ -71,23 +71,40 @@ function withBlur(t: Target): Target {
   return { options: t.options.map(o => ({ ...o, cost: o.cost + blurCost(o.period) })) }
 }
 
-function beatTarget(slot: Slot): Target {
+/** Which tempos a clip may take besides one stroke per target. */
+export interface TargetRules { half?: boolean, double?: boolean }
+
+function beatTarget(slot: Slot, tr: TargetRules): Target {
   if (slot.inGap || !slot.beats.length || !(slot.beatPeriod > 0))
     return { options: [] }
   const p = slot.beatPeriod
   const e = slot.energy
   const options: TargetOption[] = [{ times: slot.beats, period: p, cost: 0, ratio: 1 }]
   // Half time: a stroke every two beats. Natural for calm parts.
-  if (slot.beats.length >= 2 || p < 0.6)
+  if (tr.half !== false && (slot.beats.length >= 2 || p < 0.6))
     options.push({ times: everyOther(slot.beats), period: 2 * p, cost: e < 0.45 ? 0.05 : 0.3, ratio: 0.5 })
   // Double time: two strokes a beat. Only plausible when the beat is slow
   // enough that it isn't a blur on screen (at most ~230 strokes a minute).
-  if (p >= DOUBLE_MIN_PERIOD)
+  if (tr.double !== false && p >= DOUBLE_MIN_PERIOD)
     options.push({ times: withMidpoints(slot.beats, p, slot.end), period: p / 2, cost: e > 0.65 ? 0.25 : 0.55, ratio: 2 })
   return { options }
 }
 
-function refTarget(slot: Slot, ref: readonly Stroke[]): Target | null {
+/** Spacing this far off its median (log: ~35%) makes a run of device strokes uneven. */
+const IRREGULAR = 0.3
+const IRREGULAR_BEAT_COST = 0.15
+
+function irregular(times: readonly number[]): boolean {
+  const d: number[] = []
+  for (let i = 1; i < times.length; i++)
+    d.push(times[i] - times[i - 1])
+  if (d.length < 3)
+    return false
+  const m = median(d)
+  return d.some(x => Math.abs(Math.log(x / m)) > IRREGULAR)
+}
+
+function refTarget(slot: Slot, ref: readonly Stroke[], tr: TargetRules): Target | null {
   // The bottoms the device reaches inside this slot.
   const times: number[] = []
   let periods: number[] = []
@@ -106,9 +123,9 @@ function refTarget(slot: Slot, ref: readonly Stroke[]): Target | null {
   periods = periods.slice(0, 8)
   const p = periodOf(times, median(periods))
   const options: TargetOption[] = [{ times, period: p, cost: 0, ratio: 1 }]
-  if (times.length >= 3)
+  if (tr.half !== false && times.length >= 3)
     options.push({ times: everyOther(times), period: 2 * p, cost: 0.4, ratio: 0.5 })
-  if (p >= DOUBLE_MIN_PERIOD)
+  if (tr.double !== false && p >= DOUBLE_MIN_PERIOD)
     options.push({ times: withMidpoints(times, p, slot.end), period: p / 2, cost: 0.6, ratio: 2 })
   return { options }
 }
@@ -118,13 +135,20 @@ function refTarget(slot: Slot, ref: readonly Stroke[]): Target | null {
  * no target (a held shot) when it's a gap in the music too, and the beats
  * otherwise.
  */
-export function targetsFor(slots: readonly Slot[], ref: readonly Stroke[] | null): Target[] {
+export function targetsFor(slots: readonly Slot[], ref: readonly Stroke[] | null, tr: TargetRules = {}): Target[] {
   return slots.map((slot) => {
     if (ref) {
-      const t = refTarget(slot, ref)
+      const t = refTarget(slot, ref, tr)
+      if (t && irregular(t.options[0].times) && slot.beats.length >= 3 && slot.beatPeriod > 0) {
+        // The device strokes unevenly here (single and double strokes mixed):
+        // no clip at one speed follows that, but one can follow the beat
+        // under it. Offer the beats too, a little dearer.
+        const beats = beatTarget(slot, tr).options.map(o => ({ ...o, cost: o.cost + IRREGULAR_BEAT_COST }))
+        return withBlur({ options: [...t.options, ...beats] })
+      }
       if (t)
         return withBlur(t)
     }
-    return withBlur(beatTarget(slot))
+    return withBlur(beatTarget(slot, tr))
   })
 }

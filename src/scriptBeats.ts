@@ -23,6 +23,8 @@ import { cleanActions, median, runsOf, strokesOf } from './strokes'
 
 /** Beats closer than this are one beat. */
 const SAME_BEAT_S = 0.05
+/** A tempo change this big (log ratio: 30%) after a short pause starts a new phrase. */
+const NEW_TEMPO = Math.log(1.3)
 /** A pause longer than this between strokes is a gap in the music. */
 const GAP_S = 1.5
 
@@ -72,10 +74,47 @@ function strokeAt(strokes: readonly Stroke[], t: number): Stroke | undefined {
   return found
 }
 
-/** Beats from a script; null when it has too few strokes to say. */
-export function analysisFromScript(raw: readonly Action[], durationS: number): MusicAnalysis | null {
+/** A bottom this much shallower than both its neighbours is an off-beat flick between two beats. */
+const OFFBEAT_RISE = 15
+
+/**
+ * Fold off-beat flicks into the strokes around them. Choppy scripts stroke
+ * big–small–big–small: a full stroke on the kick and a half-depth flick that
+ * bottoms out mid-range in between. The deep bottoms are the beat; a
+ * shallow one between two deep ones (in an unbroken chain) joins its two
+ * strokes into one.
+ */
+export function foldOffbeats(strokes: readonly Stroke[]): Stroke[] {
+  const out: Stroke[] = []
+  const touches = (a: Stroke, b: Stroke) => Math.abs(b.start - a.end) < 0.002
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i]
+    const prev = out[out.length - 1]
+    const next = strokes[i + 1]
+    // s starts at a bottom shallower than the one before it (prev's) and the one after it (next's).
+    if (prev && next && touches(prev, s) && touches(s, next) && s.pos - prev.pos >= OFFBEAT_RISE && s.pos - next.pos >= OFFBEAT_RISE) {
+      out[out.length - 1] = { start: prev.start, end: s.end, amp: Math.max(prev.amp, s.amp), pos: prev.pos }
+      continue
+    }
+    out.push(s)
+  }
+  return out
+}
+
+/**
+ * The strokes of a PMV's script as beats: moves shorter than `skip` of the
+ * range (0–0.6) are absorbed by raising the turn hysteresis, then off-beat
+ * flicks are folded. What the Re-video's beats and targets are read from.
+ */
+export function beatStrokes(actions: readonly Action[], skip = 0): Stroke[] {
+  const hysteresis = Math.max(6, Math.min(60, skip * 100))
+  return foldOffbeats(strokesOf(actions, { minAmp: 6, hysteresis }))
+}
+
+/** Beats from a script; null when it has too few strokes to say. `skip`: see beatStrokes. */
+export function analysisFromScript(raw: readonly Action[], durationS: number, skip = 0): MusicAnalysis | null {
   const actions = cleanActions(raw)
-  const strokes = strokesOf(actions, { minAmp: 6 })
+  const strokes = beatStrokes(actions, skip)
   if (strokes.length < 8)
     return null
   const lastAt = actions.length ? actions[actions.length - 1].at / 1000 : 0
@@ -88,6 +127,7 @@ export function analysisFromScript(raw: readonly Action[], durationS: number): M
   const gaps: { start: number, end: number }[] = []
   let count = 0
   let prevEnd = 0
+  let prevPeriod = 0
   for (const sec of sections) {
     const bottoms: number[] = []
     for (let i = sec.from; i <= sec.to; i++)
@@ -95,12 +135,18 @@ export function analysisFromScript(raw: readonly Action[], durationS: number): M
     bottoms.push(strokes[sec.to].end)
     const level = beatLevel(bottoms, sec.period)
     const pause = sec.start - prevEnd
-    // A new phrase after a pause. A section that runs straight on (a tempo
-    // change) keeps counting, so no bar is cut short where it changes.
-    if (pause > SAME_BEAT_S)
-      count = 0
-    if (pause > Math.max(GAP_S, 2 * level.period))
+    // A new phrase after a real pause (a gap), or a short one where the
+    // tempo changes clearly too (a drop coming in after its build). A
+    // dropped stroke in a choppy part, or a tempo change straight on, keeps
+    // counting: the bar grid stays.
+    if (pause > Math.max(GAP_S, 2 * level.period)) {
       gaps.push({ start: prevEnd, end: sec.start })
+      count = 0
+    }
+    else if (pause > SAME_BEAT_S && prevPeriod > 0 && Math.abs(Math.log(level.period / prevPeriod)) > NEW_TEMPO) {
+      count = 0
+    }
+    prevPeriod = level.period
     for (const t of level.times) {
       if (beats.length && t <= beats[beats.length - 1] + SAME_BEAT_S)
         continue

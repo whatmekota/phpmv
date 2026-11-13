@@ -1,8 +1,12 @@
-import type { Pace } from './cuts'
+import type { Transitions } from './fx'
 import type { Cut } from './planner'
 import type { PoolFilter } from './pool'
+import type { Pace, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
+import { FX_PRESETS, readTransitions } from './fx'
+import { inTurn } from './lanes'
 import { NO_FILTER } from './pool'
+import { PRESETS, presetOf, readRules } from './rules'
 
 /**
  * The setup form's values, and saved projects: a cut list with what made it
@@ -18,12 +22,16 @@ export type DeviceSource = 'auto' | 'clips'
 export interface Settings {
   mode: Mode
   pool: PoolFilter
+  /** The cut rules' preset, or 'custom': always what `rules` are (presetOf). */
   pace: Pace
-  /** How far a clip's speed may be nudged, 0–0.25. */
-  nudge: number
+  rules: Rules
+  /** Transitions at the cuts. */
+  fx: Transitions
   device: DeviceSource
   /** Re-video: where the beats come from. */
   beats: BeatSource
+  /** Re-video: strokes travelling less than this share of the range (0–0.6) aren't beats. */
+  skip: number
   /** Crop clips to fill the frame, or show them whole. */
   fill: boolean
 }
@@ -32,9 +40,11 @@ export const DEFAULT_SETTINGS: Settings = {
   mode: 'make',
   pool: NO_FILTER,
   pace: 'normal',
-  nudge: 0.15,
+  rules: PRESETS.normal,
+  fx: FX_PRESETS.none,
   device: 'auto',
   beats: 'auto',
+  skip: 0,
   fill: true,
 }
 
@@ -52,6 +62,9 @@ export interface Project {
   pmv: string | null
   /** Seconds. */
   duration: number
+  /** The plan: a clip piece per cut, and per deck run in flash cuts. Locks and swaps act on these. */
+  shots: Cut[]
+  /** The cuts as shown, each with its deck. */
   cuts: Cut[]
 }
 
@@ -78,13 +91,20 @@ export function readPool(x: unknown): PoolFilter {
 export function readSettings(x: unknown): Settings {
   const o = isObj(x) ? x : {}
   const d = DEFAULT_SETTINGS
+  // 0.1.0 saved a pace (calm, normal, frantic) and a nudge; now rules carry both.
+  const oldPace = oneOf(o.pace, ['calm', 'normal', 'frantic', 'kick', 'beat', 'beat2'] as const, 'normal')
+  let rules = readRules(o.rules, PRESETS[oldPace])
+  if (!isObj(o.rules) && typeof o.nudge === 'number')
+    rules = readRules({ ...rules, nudge: o.nudge })
   return {
     mode: oneOf(o.mode, ['make', 'revideo'] as const, d.mode),
     pool: readPool(o.pool),
-    pace: oneOf(o.pace, ['calm', 'normal', 'frantic'] as const, d.pace),
-    nudge: Math.max(0, Math.min(0.25, num(o.nudge, d.nudge))),
+    pace: presetOf(rules),
+    rules,
+    fx: readTransitions(o.fx),
     device: oneOf(o.device, ['auto', 'clips'] as const, d.device),
     beats: oneOf(o.beats, ['auto', 'audio', 'script'] as const, d.beats),
+    skip: Math.max(0, Math.min(0.6, num(o.skip, d.skip))),
     fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
   }
 }
@@ -105,6 +125,8 @@ function readCut(x: unknown): Cut | null {
     from,
     rate,
     ...(x.locked === true ? { locked: true } : {}),
+    ...(Number.isInteger(x.lane) && (x.lane as number) >= 0 && (x.lane as number) < 4 ? { lane: x.lane as number } : {}),
+    ...(Number.isInteger(x.shot) && (x.shot as number) >= 0 ? { shot: x.shot as number } : {}),
     bars: num(x.bars, 0),
     ratio: num(x.ratio, 0),
     spm: num(x.spm, 0),
@@ -115,10 +137,16 @@ function readCut(x: unknown): Cut | null {
 export function parseProject(x: unknown): Project | null {
   if (!isObj(x) || x.v !== 1 || typeof x.id !== 'string')
     return null
-  const cuts = Array.isArray(x.cuts) ? x.cuts.map(readCut).filter((c): c is Cut => !!c) : []
+  const read = (list: unknown) => (Array.isArray(list) ? list.map(readCut).filter((c): c is Cut => !!c).sort((a, b) => a.start - b.start) : [])
+  let cuts = read(x.cuts)
   if (!cuts.length)
     return null
-  cuts.sort((a, b) => a.start - b.start)
+  let shots = read(x.shots)
+  // Saved before decks: each cut is its own shot, the decks in turn.
+  if (!shots.length || cuts.some(c => c.lane === undefined || c.shot === undefined || c.shot >= shots.length)) {
+    shots = cuts.map(({ lane: _l, shot: _s, ...c }) => c)
+    cuts = inTurn(shots)
+  }
   const song = isObj(x.song) && typeof x.song.name === 'string' ? { name: x.song.name, size: num(x.song.size, 0) } : null
   const pmv = typeof x.pmv === 'string' && x.pmv ? x.pmv : null
   if (!song && !pmv)
@@ -133,6 +161,7 @@ export function parseProject(x: unknown): Project | null {
     song,
     pmv,
     duration: num(x.duration, cuts[cuts.length - 1].end),
+    shots,
     cuts,
   }
 }

@@ -1,7 +1,8 @@
 import type { Slot } from '../src/cuts.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { barsFor, beatIntensity, downbeats, MAX_CUT_S, MIN_CUT_S, placeCuts } from '../src/cuts.ts'
+import { beatIntensity, downbeats, MAX_CUT_S, MIN_CUT_S, placeCuts } from '../src/cuts.ts'
+import { beatsFor, PRESETS } from '../src/rules.ts'
 import { analysis } from './helpers.ts'
 
 function contiguous(slots: Slot[], duration: number) {
@@ -57,7 +58,7 @@ describe('cut placement', () => {
   it('keeps cuts on the phrase: 4-bar cuts start on multiples of four bars', () => {
     const a = analysis(64, 120, () => -30, { energy: [] })
     a.energy = a.beats.map(() => -30)
-    const slots = placeCuts(a, 'calm')
+    const slots = placeCuts(a, PRESETS.calm)
     for (const s of slots.filter(x => x.bars === 4))
       assert.ok(Math.abs((s.start / 8) - Math.round(s.start / 8)) < 0.01, `${s.start}`)
   })
@@ -81,7 +82,7 @@ describe('cut placement', () => {
   it('stays within the length limits, also at a slow tempo and when frantic', () => {
     for (const [bpm, pace] of [[62, 'calm'], [128, 'normal'], [174, 'frantic']] as const) {
       const a = analysis(90, bpm, t => -30 + (t % 30))
-      for (const s of placeCuts(a, pace)) {
+      for (const s of placeCuts(a, PRESETS[pace])) {
         assert.ok(s.end - s.start <= MAX_CUT_S + 1e-6, `${bpm} ${pace}: ${s.end - s.start}`)
         assert.ok(s.end - s.start >= MIN_CUT_S - 1e-6)
       }
@@ -90,7 +91,7 @@ describe('cut placement', () => {
 
   it('splits half bars when frantic and loud', () => {
     const a = analysis(40, 100, t => (t < 20 ? -30 : -4))
-    const slots = placeCuts(a, 'frantic')
+    const slots = placeCuts(a, PRESETS.frantic)
     assert.ok(slots.some(s => s.bars === 0.5))
   })
 
@@ -127,7 +128,7 @@ describe('cut placement', () => {
   it('makes no 3-bar cuts', () => {
     for (let k = 0; k < 6; k++) {
       const a = analysis(60, 120, t => (t < 10 + k * 2 ? -30 : -6))
-      assert.ok(placeCuts(a, 'calm').every(s => s.bars !== 3))
+      assert.ok(placeCuts(a, PRESETS.calm).every(s => s.bars !== 3))
     }
   })
 
@@ -146,9 +147,9 @@ describe('cut placement', () => {
   })
 })
 
-describe('bars per cut', () => {
+describe('beats per cut', () => {
   it('shortens with intensity at every pace', () => {
     for (const pace of ['calm', 'normal', 'frantic'] as const)
-      assert.ok(barsFor(0.95, pace) < barsFor(0.1, pace))
+      assert.ok(beatsFor(0.95, PRESETS[pace]) < beatsFor(0.1, PRESETS[pace]))
   })
 })
