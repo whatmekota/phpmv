@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+
+- **The page fits the window**: the picture takes what height the transport, the timeline and the inspector leave, and shrinks first (sized by width and height), so the inspector is never cut off; a very short window scrolls. Checked at 1810×920, 1500×800 and 1280×700.
+- The **inspector is one compact row**: the clip and a line about the cut, cut short with the whole of it in a tooltip; its buttons go down to icons (with tooltips) when the page is narrower.
+- **One way of counting cuts**: the sidebar and the inspector agree ("54 cuts", and "· 95 clip changes" when flash cuts add more).
+- **Captions are easier to manage**: a single click on the caption row no longer adds one (double-click does, or + Caption, or Caption on a cut); a new caption opens with its words to type, and one left empty goes when you leave it; Delete (the button, the Delete key, or right-click on a caption: Edit / Delete); **Remove all captions** next to Captions on every drop.
+- **Undo** (Ctrl+Z) for caption and cut changes: adding, changing and removing captions, lock, another clip, never this bit, reshuffle and make again.
+- Keys keep working after a change redraws the timeline.
+
 ## 0.4.0
 
 - **Clip intensity follows the music**: each clip piece's own intensity (how fast and deep its strokes go) is weighed against the music's: calm clips in breakdowns, the hardest on the drops, rising through the build-up. A thin line on the timeline shows each cut's. Strength under Advanced (50% by default).

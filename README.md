@@ -50,7 +50,7 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 - **Your device**: the music's script (Make) or the PMV's own (Re-video); or **Follows the clips**, the clips' own scripts stitched together, so the device does what the picture does.
 - **Fill the frame** crops the clips to the picture; off, they show whole.
 
-- **Captions**: click the caption row of the timeline to add one on the nearest beat, or **+ Caption**, **Captions on every drop**, or Caption here on a cut. Pick a caption to change its words, look, place, length and entrance.
+- **Captions**: double-click the caption row of the timeline to add one on the nearest beat, or **+ Caption**, **Captions on every drop**, or Caption on a cut. Pick a caption to change its words, look, place, length and entrance; one left without words goes. Delete it with its button, the Delete key or a right-click; **Remove all captions** clears them. **Ctrl+Z** undoes caption and cut changes.
 - **More like this** (U) and **Never this bit** (D) on a cut teach phpmv your taste for later plans: liked videos and pieces come up more, banned pieces never again. They're kept across projects (by the video's fingerprint, so renaming doesn't lose them) and listed under Advanced.
 
 Under **Advanced: cut rules** there's also how much a clip's own intensity should follow the music's, **match cuts** (the next clip's stroke picking up where the last left off), **speed ramps** (half speed into each drop, a little faster through the build-up), and **split screen** for portrait clips (2 or 3 side by side).

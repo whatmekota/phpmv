@@ -35,7 +35,8 @@ export const CSS = `
 .phpmv-main { flex: 1; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); min-height: 0; }
 .phpmv-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
 .phpmv-steps { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
-.phpmv-stage { container-type: size; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; min-width: 0; min-height: 0; overflow: hidden; }
+/* The stage: the picture takes what the transport, the timeline and the inspector leave (it shrinks first); a very short window scrolls. */
+.phpmv-stage { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; min-width: 0; min-height: 0; overflow-y: auto; }
 .phpmv-root.phpmv-narrow { overflow-y: auto; }
 .phpmv-narrow .phpmv { min-height: max-content; }
 .phpmv-narrow .phpmv-main { grid-template-columns: minmax(0, 1fr); flex: none; min-height: auto; }
@@ -43,7 +44,10 @@ export const CSS = `
 .phpmv-narrow .phpmv-side { border-right: 0; border-bottom: 1px solid var(--border); }
 .phpmv-narrow .phpmv-steps { flex: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
 .phpmv-narrow .phpmv-foot { position: sticky; bottom: 0; z-index: 5; }
-.phpmv-narrow .phpmv-stage { container-type: normal; overflow: visible; }
+.phpmv-narrow .phpmv-stage { overflow: visible; }
+.phpmv-narrow .phpmv-player { flex: none; }
+.phpmv-narrow .phpmv-screen-area { flex: none; container-type: normal; display: block; }
+.phpmv-narrow .phpmv-screen-wrap { width: 100%; }
 
 /* Steps */
 .phpmv-step { background: var(--bg-850, rgba(255,255,255,.03)); border: 1px solid var(--border); border-radius: var(--radius-md, 10px); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -147,11 +151,11 @@ export const CSS = `
 .phpmv-foot-hint.phpmv-reason { color: color-mix(in srgb, #e8b339 70%, var(--text)); }
 
 /* The picture: decks stacked, the one on top showing; the guide over it until there's a plan. */
-.phpmv-player { display: flex; flex-direction: column; gap: 8px; flex: none; }
-.phpmv-screen-wrap { position: relative; width: min(100%, max(320px, calc((100cqh - 330px) * 16 / 9))); aspect-ratio: 16 / 9; margin: 0 auto; background: #000; border-radius: var(--radius-md, 10px); overflow: hidden; }
-.phpmv-narrow .phpmv-screen-wrap { width: 100%; }
+.phpmv-player { display: flex; flex-direction: column; gap: 6px; flex: 1 1 0; min-height: 170px; }
+.phpmv-screen-area { flex: 1 1 0; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; }
+.phpmv-screen-wrap { position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius-md, 10px); overflow: hidden; }
 .phpmv-player:fullscreen { background: #000; padding: 0 12px 10px; gap: 6px; }
-.phpmv-player:fullscreen .phpmv-screen-wrap { flex: 1; width: 100%; aspect-ratio: auto; border-radius: 0; }
+.phpmv-player:fullscreen .phpmv-screen-wrap { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; }
 .phpmv-player:fullscreen .phpmv-transport { color: #fff; }
 .phpmv-screen { position: absolute; inset: 0; container-type: inline-size; }
 .phpmv-deck { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
@@ -186,7 +190,7 @@ export const CSS = `
 .phpmv-spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--faint); border-top-color: var(--accent); animation: phpmv-spin .9s linear infinite; }
 @keyframes phpmv-spin { to { transform: rotate(360deg); } }
 
-.phpmv-transport { display: flex; align-items: center; gap: 8px; }
+.phpmv-transport { display: flex; align-items: center; gap: 8px; flex: none; }
 .phpmv-time { min-width: 86px; }
 .phpmv-seek { flex: 1; min-width: 80px; accent-color: var(--accent); }
 .phpmv-vol { display: flex; align-items: center; gap: 2px; }
@@ -199,9 +203,13 @@ export const CSS = `
 
 /* The timeline: cuts over the song's energy, breakdowns shaded, drops marked. */
 .phpmv-tl-wrap { position: relative; flex: none; }
-.phpmv-tl-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
-.phpmv-tl-hint { font-size: 12px; }
-.phpmv-tl { position: relative; height: 168px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); }
+.phpmv-tl-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; min-width: 0; }
+.phpmv-tl-hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.phpmv-capmenu { position: absolute; z-index: 25; padding: 4px; min-width: 130px; display: flex; flex-direction: column; }
+.phpmv-menu-item { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.phpmv-menu-item:hover { background: var(--faint); }
+.phpmv-menu-item.phpmv-danger { color: #e5484d; }
+.phpmv-tl { position: relative; height: 150px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); }
 .phpmv-tl-track { position: relative; height: 100%; min-width: 100%; }
 .phpmv-tick { position: absolute; top: 0; height: 100%; padding: 1px 0 0 3px; border-left: 1px dashed var(--faint); font-size: 10px; color: color-mix(in srgb, var(--text) 50%, transparent); pointer-events: none; font-variant-numeric: tabular-nums; }
 .phpmv-breakdown { position: absolute; top: 16px; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--faint) 6px 7px); pointer-events: auto; }
@@ -232,15 +240,25 @@ export const CSS = `
 .phpmv-tip strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The inspector of the picked cut */
-.phpmv-insp { display: flex; align-items: center; gap: 10px; min-height: 76px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); flex: none; }
-.phpmv-insp-empty { padding: 0 6px; }
+/* The inspector: one compact row; the words cut short (a tooltip has them whole), the buttons down to icons when narrow. */
+.phpmv-insp { display: flex; align-items: center; gap: 8px; height: 62px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); flex: none; min-width: 0; }
+.phpmv-insp.phpmv-insp-cap { height: auto; }
+.phpmv-insp-empty { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phpmv-insp:empty { display: none; }
+.phpmv-thumb-md { width: 84px; }
 .phpmv-insp-text { flex: 1; min-width: 0; }
-.phpmv-insp-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phpmv-insp-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-@container (max-width: 820px) {
-  .phpmv-insp { flex-wrap: wrap; }
-  .phpmv-insp-actions { order: 5; flex-basis: 100%; justify-content: flex-start; }
+.phpmv-insp-title, .phpmv-insp-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phpmv-insp-title { font-weight: 600; }
+.phpmv-insp-meta { font-size: 12px; }
+.phpmv-insp-actions { display: flex; gap: 4px; flex: none; }
+.phpmv-act { padding: 0 9px; }
+@container (max-width: 1500px) {
+  .phpmv-act .phpmv-lbl { display: none; }
+  .phpmv-act { width: 32px; padding: 0; }
+}
+@container (max-width: 640px) {
+  .phpmv-insp { height: auto; flex-wrap: wrap; }
+  .phpmv-insp-actions { order: 5; flex-basis: 100%; flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   .phpmv-progress > div { transition: none; }

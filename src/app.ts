@@ -12,7 +12,8 @@ import { downbeats, laneRunSlots, panelsFor, placeCuts, splitSlots } from './cut
 import { songFacts } from './facts'
 import { buildUps, clipRamp, speedRamp } from './ramps'
 import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack } from './taste'
-import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops } from './captions'
+import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops, dropIfEmpty } from './captions'
+import { createUndo } from './undo'
 import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
@@ -170,6 +171,12 @@ export function createApp(ctx: PluginContext) {
   /** Fingerprints by library id (likes and bans are kept by them). */
   const fps = new Map<string, string>()
   let prefs: Prefs = NO_PREFS
+  /** Undo for cut and caption edits (and reshuffles): what they changed, before. */
+  interface Snapshot { shots: Cut[], cuts: Cut[], captions: Caption[], prefs: Prefs }
+  const undos = createUndo<Snapshot>(30)
+  const snapshot = (label: string) => undos.push({ shots: st.shots, cuts: st.cuts, captions: st.captions, prefs }, label)
+  /** The caption whose text is being typed: one undo step for all of it. */
+  let typingCaption: string | null = null
 
   // ─── Saved bits ──────────────────────────────────────────────────────────
   const ready = (async () => {
@@ -585,6 +592,8 @@ export function createApp(ctx: PluginContext) {
       // Let the page paint the notice before the (synchronous) planning.
       await new Promise(r => setTimeout(r, 30))
       const shots = plan(planInput(seed, st.shots.filter(c => c.locked)))
+      if (st.shots.length)
+        snapshot(seed === st.seed ? 'Make again' : 'Reshuffle')
       st.seed = seed
       repicks.clear()
       // The sound already loaded (the song picked, or an earlier plan) stays where it is.
@@ -771,6 +780,7 @@ export function createApp(ctx: PluginContext) {
         st.shots = []
         st.cuts = []
         st.captions = []
+        undos.clear()
         st.selected = -1
         st.project = null
         st.analysis = null
@@ -804,6 +814,7 @@ export function createApp(ctx: PluginContext) {
         st.shots = []
         st.cuts = []
         st.captions = []
+        undos.clear()
         st.selected = -1
         st.project = null
       }
@@ -827,6 +838,7 @@ export function createApp(ctx: PluginContext) {
       st.shots = []
       st.cuts = []
       st.captions = []
+      undos.clear()
       st.selected = -1
       st.project = null
       st.analysis = null
@@ -847,6 +859,7 @@ export function createApp(ctx: PluginContext) {
       const c = st.shots[i]
       if (!c)
         return
+      snapshot(c.locked ? 'Unlock' : 'Lock')
       const shots = [...st.shots]
       shots[i] = { ...c, locked: !c.locked }
       if (!shots[i].locked)
@@ -855,7 +868,7 @@ export function createApp(ctx: PluginContext) {
       setShots(shots, st.cuts)
     },
 
-    async another(i: number) {
+    async another(i: number, quiet = false) {
       await run('Picking another clip', async (gen) => {
         if (!clips.length)
           await prepare(st.seed)
@@ -868,6 +881,8 @@ export function createApp(ctx: PluginContext) {
           ctx.ui.toast('No other clip fits this cut.')
           return
         }
+        if (!quiet)
+          snapshot('Another clip')
         const shots = [...st.shots]
         shots[i] = c
         setShots(shots)
@@ -1001,6 +1016,7 @@ export function createApp(ctx: PluginContext) {
       st.project = { id: p.id, name: p.name }
       st.selected = -1
       st.captions = p.captions
+      undos.clear()
       clips = []
       display = []
       repicks.clear()
@@ -1044,25 +1060,74 @@ export function createApp(ctx: PluginContext) {
 
     // ─── Captions ──────────────────────────────────────────────────────────
     /** Add a caption at `at` (song seconds); returns its id. */
-    addCaption(at: number, text = 'YES', patch: Partial<Caption> = {}): string {
+    addCaption(at: number, text = '', patch: Partial<Caption> = {}): string {
       const c: Caption = { ...CAPTION_DEFAULTS, id: captionId(), at: Math.max(0, at), text, ...patch }
+      snapshot('Caption added')
+      typingCaption = null
       setCaptions([...st.captions, c])
       return c.id
     },
     updateCaption(id: string, patch: Partial<Caption>) {
+      // Typing is one step; anything else is a step of its own.
+      const typing = Object.keys(patch).length === 1 && patch.text !== undefined
+      if (!typing || typingCaption !== id)
+        snapshot('Caption changed')
+      typingCaption = typing ? id : null
       setCaptions(st.captions.map(c => (c.id === id ? { ...c, ...patch, id } : c)))
     },
     removeCaption(id: string) {
+      if (!st.captions.some(c => c.id === id))
+        return
+      snapshot('Caption removed')
+      typingCaption = null
       setCaptions(st.captions.filter(c => c.id !== id))
+      ctx.ui.toast('Caption removed', { detail: 'Ctrl+Z brings it back.' })
+    },
+    /** A caption left blank goes when its editor closes (its adding isn't worth an undo step). */
+    dropIfEmpty(id: string | null) {
+      const left = dropIfEmpty(st.captions, id)
+      if (left.length === st.captions.length)
+        return false
+      if (undos.peek() === 'Caption added' || undos.peek() === 'Caption changed')
+        undos.undo()
+      typingCaption = null
+      setCaptions(left)
+      return true
     },
     /** A caption on every drop without one. Returns how many were added. */
     captionDrops(text = 'DROP'): number {
       if (!st.analysis)
         return 0
+      const next = captionsOnDrops(songFacts(st.analysis).drops, st.captions, text, () => captionId())
+      if (next.length === st.captions.length)
+        return 0
+      snapshot('Captions on every drop')
       const before = st.captions.length
-      setCaptions(captionsOnDrops(songFacts(st.analysis).drops, st.captions, text, () => captionId()))
+      setCaptions(next)
       return st.captions.length - before
     },
+    removeAllCaptions() {
+      if (!st.captions.length)
+        return
+      snapshot('All captions removed')
+      setCaptions([])
+      ctx.ui.toast('All captions removed', { detail: 'Ctrl+Z brings them back.' })
+    },
+
+    /** Undo the last cut or caption edit (or reshuffle). What it undid, or null. */
+    undo(): string | null {
+      const u = undos.undo()
+      if (!u)
+        return null
+      typingCaption = null
+      prefs = u.state.prefs
+      savePrefs()
+      st.captions = u.state.captions
+      setShots(u.state.shots, u.state.cuts)
+      ctx.ui.toast(`Undone: ${u.label}`)
+      return u.label
+    },
+    canUndo: () => undos.peek(),
 
     // ─── Likes and bans ────────────────────────────────────────────────────
     prefs: () => prefs,
@@ -1081,10 +1146,11 @@ export function createApp(ctx: PluginContext) {
       const c = st.shots[i]
       if (!c)
         return
+      snapshot('Never this bit')
       prefs = { ...prefs, bans: addPref(prefs.bans, { key: await keyFor(c.video), from: c.from, to: c.from + sourceSpan(c), title: titles.get(c.video) ?? c.video }) }
       savePrefs()
       changed()
-      await app.another(i)
+      await app.another(i, true)
     },
     removePref(kind: 'likes' | 'bans', index: number) {
       prefs = { ...prefs, [kind]: prefs[kind].filter((_, k) => k !== index) }
@@ -1111,6 +1177,7 @@ export function createApp(ctx: PluginContext) {
       st.shots = []
       st.cuts = []
       st.captions = []
+      undos.clear()
       st.selected = -1
       st.project = null
       player.unload()

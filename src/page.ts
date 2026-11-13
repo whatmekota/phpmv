@@ -7,7 +7,7 @@ import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
 import { nearestBeat } from './captions'
-import { energyBins, keyAction, neighbourShot, poolAdvice, songFacts } from './facts'
+import { cutCounts, cutNumber, energyBins, keyAction, neighbourShot, poolAdvice, songFacts } from './facts'
 import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
 import { filterPool, folders, looksLikePmv } from './pool'
 import { PRESETS } from './rules'
@@ -96,6 +96,13 @@ const ICON = {
   next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
   open: svg('<path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5v4H2.5V4h4"/>'),
   x: svg('<path d="M4 4l8 8M12 4l-8 8"/>', 12),
+  shuffle1: svg('<path d="M2.5 5h8l-2-2M13.5 11h-8l2 2"/>'),
+  playFrom: svg('<path d="M5 3.5v9l7-4.5z"/>', 16, true),
+  up: svg('<path d="M5.5 7.5V13.5H3V7.5zM5.5 7.5l3-5c1.2 0 1.8.8 1.5 2l-.5 2h3.3c.9 0 1.4.8 1.2 1.6l-1.3 4.6c-.2.6-.7.8-1.2.8H5.5"/>'),
+  down: svg('<path d="M5.5 8.5V2.5H3v6zM5.5 8.5l3 5c1.2 0 1.8-.8 1.5-2l-.5-2h3.3c.9 0 1.4-.8 1.2-1.6L12.7 3.3c-.2-.6-.7-.8-1.2-.8H5.5"/>'),
+  caption: svg('<path d="M2.5 3.5h11v9h-11z"/><path d="M5 7h6M5 9.5h4"/>'),
+  trash: svg('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>'),
+  undo: svg('<path d="M5 6.5H10a3 3 0 0 1 0 6H6.5M5 6.5L7.5 4M5 6.5L7.5 9"/>'),
   vol: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/>'),
   muted: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6l3.5 4M14.5 6L11 10"/>'),
 }
@@ -184,7 +191,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const helpBtn = h('button', { 'type': 'button', 'class': 'phpmv-btn phpmv-icon', 'title': 'Keys', 'aria-label': 'Keys', 'onclick': () => toggleHelp() }, '?')
   const helpPop = h('div', { class: 'phpmv-pop phpmv-help', hidden: true },
     h('h3', {}, 'Keys'),
-    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
+    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['Ctrl + Z', 'Undo the last cut or caption change'], ['Delete', 'Delete the picked caption'], ['Double-click', 'The caption row: add a caption'], ['Right-click', 'A caption: edit or delete it'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
       .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))))
   const head = h('header', { class: 'phpmv-head' },
     h('div', { class: 'phpmv-brand' }, 'phpmv'),
@@ -209,7 +216,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const guide = h('div', { class: 'phpmv-guide' })
   const screenWrap = h('div', { class: 'phpmv-screen-wrap', ondblclick: () => fullscreen() }, player.el, guide)
   /** The picture and its transport: what goes full screen, so the controls (and the volume) come along. */
-  const playerBox = h('div', { class: 'phpmv-player' }, screenWrap)
+  // The picture's area takes whatever height the transport, the timeline and
+  // the inspector leave; the 16:9 picture fits in it by width and height.
+  const screenArea = h('div', { class: 'phpmv-screen-area' }, screenWrap)
+  const playerBox = h('div', { class: 'phpmv-player' }, screenArea)
   const playBtn = iconBtn(ICON.play, 'Play (Space)', () => void app.play(), 'phpmv-primary')
   const stopBtn = iconBtn(ICON.stop, 'Stop', () => app.stop())
   const timeLabel = h('span', { class: 'phpmv-time phpmv-num' }, '0:00 / 0:00')
@@ -239,13 +249,19 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     if (!n)
       flashHint('Every drop has a caption already (or no drops were found).')
   } }, 'Captions on every drop')
-  const toolHint = h('span', { class: 'phpmv-muted phpmv-tl-hint' })
-  const tlTools = h('div', { class: 'phpmv-tl-tools' }, addCapBtn, dropCapsBtn, toolHint)
+  const clearCapsBtn = h('button', { type: 'button', class: 'phpmv-btn phpmv-small', title: 'Remove every caption (Ctrl+Z brings them back)', onclick: () => {
+    leaveCaption()
+    app.removeAllCaptions()
+    drawInspector()
+  } }, 'Remove all captions')
+  const toolHint = h('span', { class: 'phpmv-muted phpmv-tl-hint' }, 'Double-click the caption row to add one; right-click one to edit or delete it.')
+  const tlTools = h('div', { class: 'phpmv-tl-tools' }, addCapBtn, dropCapsBtn, clearCapsBtn, toolHint)
   function flashHint(text: string) {
+    const was = toolHint.textContent
     toolHint.textContent = text
     setTimeout(() => {
       if (toolHint.textContent === text)
-        toolHint.textContent = ''
+        toolHint.textContent = was
     }, 3000)
   }
   const tlWrap = h('div', { class: 'phpmv-tl-wrap' }, tlTools, timeline, tip)
@@ -795,7 +811,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     makeBtn.disabled = !!reason
     makeBtn.textContent = st.cuts.length ? 'Make again' : 'Make PMV'
     makeBtn.title = st.cuts.length ? 'Plan again with these settings (locked cuts stay)' : 'Plan the cuts and pick the clips'
-    footHint.textContent = reason || (st.cuts.length ? `${st.cuts.length} cuts. Play it, lock the cuts you like, reshuffle the rest.` : 'Takes a few seconds: the cuts land on the beat, each clip lined up with them.')
+    const n = cutCounts(st.shots, st.cuts)
+    const counted = n.changes > n.cuts ? `${n.cuts} cuts · ${n.changes} clip changes` : `${n.cuts} cuts`
+    footHint.textContent = reason || (st.cuts.length ? `${counted}. Play it, lock the cuts you like, reshuffle the rest.` : 'Takes a few seconds: the cuts land on the beat, each clip lined up with them.')
     footHint.classList.toggle('phpmv-reason', !!reason && !st.busy)
     shuffleBtn.disabled = !!st.busy || !st.cuts.length
     const p = player.state()
@@ -849,7 +867,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         track.append(h('div', { class: 'phpmv-int', style: `left:${c.start * pps}px;width:${Math.max(2, (c.end - c.start) * pps - 1)}px;bottom:${2 + c.intensity * 22}px`, title: `Clip intensity ${Math.round(c.intensity * 100)}%` }))
     }
     // The caption row: click it to add one on the nearest beat.
-    capLane = h('div', { class: 'phpmv-caplane', title: 'Click to add a caption on the nearest beat', onclick: (e: MouseEvent) => {
+    capLane = h('div', { class: 'phpmv-caplane', title: 'Double-click to add a caption here', ondblclick: (e: MouseEvent) => {
       const r = track.getBoundingClientRect()
       addCaptionAt((e.clientX - r.left) / pps)
     } })
@@ -863,7 +881,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : c.panels ? `;--row:${c.panel ?? 0};--rows:${c.panels}` : ''}`,
         'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : c.panels ? `Panel ${(c.panel ?? 0) + 1} of ${c.panels}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
         'onclick': () => {
-          selCaption = null
+          leaveCaption()
           app.select(i)
           drawInspector()
         },
@@ -937,6 +955,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       return
     }
     const c = st.shots[st.selected]
+    inspector.classList.remove('phpmv-insp-cap')
     if (!c) {
       inspector.replaceChildren()
       if (st.shots.length)
@@ -944,34 +963,39 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       return
     }
     const i = st.selected
-    const th = h('div', { class: 'phpmv-thumb phpmv-thumb-lg', style: `--hue:${clipHue(c.video)}` })
+    const th = h('div', { class: 'phpmv-thumb phpmv-thumb-md', style: `--hue:${clipHue(c.video)}` })
     thumbBg(th, c.video)
     const onTop = st.cuts.filter(x => x.shot === i).length
-    const headLine = c.lane !== undefined
-      ? `Deck ${c.lane + 1} of ${st.settings.rules.decks} · ${clock(c.start, true)}–${clock(c.end, true)} · on top for ${onTop} cut${onTop === 1 ? '' : 's'}`
-      : `Cut ${i + 1} of ${st.shots.length} · ${clock(c.start, true)}–${clock(c.end, true)} · ${lengthWords(c)}`
-    const lock = h('button', { type: 'button', class: `phpmv-btn${c.locked ? ' phpmv-pressed' : ''}`, title: 'Keep this cut through a reshuffle (L)', onclick: () => app.toggleLock(i) })
-    lock.innerHTML = `${ICON.lock}<span>${c.locked ? 'Locked' : 'Lock'}</span>`
-    const open = h('button', { type: 'button', class: 'phpmv-btn', title: 'Play this clip’s video in playhound’s player, from here (stops the PMV)', onclick: () => void app.openSource(c.video, c.from) })
-    open.innerHTML = `${ICON.open}<span>Source</span>`
+    const n = cutCounts(st.shots, st.cuts)
+    const where = c.lane !== undefined
+      ? `Deck ${c.lane + 1} of ${st.settings.rules.decks} · ${clock(c.start, true)}–${clock(c.end, true)} · on top for ${onTop} flash cut${onTop === 1 ? '' : 's'}`
+      : `Cut ${cutNumber(st.shots, i)} of ${n.cuts}${c.panels ? ` · panel ${(c.panel ?? 0) + 1} of ${c.panels}` : ''} · ${clock(c.start, true)}–${clock(c.end, true)} · ${lengthWords(c)}`
+    const meta = `${where} · from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}`
+    // Buttons with an icon and a label; when the stage is narrow, the icon (and its tooltip).
+    const act = (icon: string, label: string, title: string, onclick: () => void, cls = '') => {
+      const b = h('button', { 'type': 'button', 'class': `phpmv-btn phpmv-act ${cls}`, title, 'aria-label': label, onclick })
+      b.innerHTML = `${icon}<span class="phpmv-lbl">${label}</span>`
+      return b
+    }
     inspector.replaceChildren(
       iconBtn(ICON.prev, 'The cut before (←)', () => move(-1)),
       th,
       h('div', { class: 'phpmv-insp-text' },
-        h('div', { class: 'phpmv-muted phpmv-num' }, headLine),
         h('div', { class: 'phpmv-insp-title', title: app.title(c.video) }, app.title(c.video)),
-        h('div', { class: 'phpmv-muted phpmv-num' }, `from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}`)),
+        h('div', { class: 'phpmv-muted phpmv-num phpmv-insp-meta', title: meta }, meta)),
       h('div', { class: 'phpmv-insp-actions' },
-        lock,
-        h('button', { type: 'button', class: 'phpmv-btn', title: 'Another clip for this cut', onclick: () => void app.another(i) }, 'Another clip'),
-        h('button', { type: 'button', class: 'phpmv-btn', onclick: () => app.playFrom(i) }, 'Play from here'),
-        open,
-        h('button', { type: 'button', class: 'phpmv-btn', title: 'More like this: this video, and this piece of it, come up more in later plans (U)', onclick: () => void app.like(i) }, '\u{1F44D} More like this'),
-        h('button', { type: 'button', class: 'phpmv-btn', title: 'Never this bit: leave this piece out from now on, and swap it now (D)', onclick: () => void app.ban(i) }, '\u{1F44E} Never this bit'),
-        h('button', { type: 'button', class: 'phpmv-btn', title: 'A caption at this cut, until the next one', onclick: () => {
-          selCaption = app.addCaption(c.start, 'YES', { until: 'cut' })
+        act(ICON.lock, c.locked ? 'Locked' : 'Lock', 'Keep this cut through a reshuffle (L)', () => app.toggleLock(i), c.locked ? 'phpmv-pressed' : ''),
+        act(ICON.shuffle1, 'Another clip', 'Another clip for this cut', () => void app.another(i)),
+        act(ICON.playFrom, 'Play from here', 'Play from this cut', () => app.playFrom(i)),
+        act(ICON.open, 'Source', 'Play this clip’s video in playhound’s player, from here (stops the PMV)', () => void app.openSource(c.video, c.from)),
+        act(ICON.up, 'More like this', 'More like this: this video, and this piece of it, come up more in later plans (U)', () => void app.like(i)),
+        act(ICON.down, 'Never this bit', 'Never this bit: leave this piece out from now on, and swap it now (D)', () => void app.ban(i)),
+        act(ICON.caption, 'Caption', 'A caption at this cut, until the next one', () => {
+          selCaption = app.addCaption(c.start, '', { until: 'cut' })
+          newCaption = selCaption
           drawInspector()
-        } }, 'Caption here')),
+          focusCaption()
+        })),
       iconBtn(ICON.next, 'The cut after (→)', () => move(1)))
   }
 
@@ -987,10 +1011,58 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       return
     }
     const at = nearestBeat(st.analysis?.beats ?? [], Math.max(0, t))
+    leaveCaption()
     selCaption = app.addCaption(at)
+    newCaption = selCaption
     drawInspector()
-    requestAnimationFrame(() => inspector.querySelector<HTMLInputElement>('.phpmv-cap-text')?.select())
+    focusCaption()
   }
+
+  /** The caption being written: left empty, it goes. */
+  let newCaption: string | null = null
+  function focusCaption() {
+    requestAnimationFrame(() => inspector.querySelector<HTMLInputElement>('.phpmv-cap-text')?.focus())
+  }
+
+  /** Close the caption editor; a caption left without words goes. */
+  function leaveCaption() {
+    if (selCaption)
+      app.dropIfEmpty(selCaption)
+    selCaption = null
+    newCaption = null
+  }
+
+  function deleteCaption(id: string) {
+    app.removeCaption(id)
+    if (selCaption === id)
+      selCaption = null
+    drawInspector()
+  }
+
+  /** Right-click on a caption: Edit or Delete. */
+  const capMenu = h('div', { class: 'phpmv-pop phpmv-capmenu', hidden: true })
+  function captionMenu(c: Caption, e: MouseEvent) {
+    e.preventDefault()
+    const box = tlWrap.getBoundingClientRect()
+    capMenu.style.left = `${Math.min(box.width - 140, e.clientX - box.left)}px`
+    capMenu.style.top = `${e.clientY - box.top}px`
+    const del = h('button', { type: 'button', class: 'phpmv-menu-item phpmv-danger', onclick: () => {
+      capMenu.hidden = true
+      deleteCaption(c.id)
+    } })
+    del.innerHTML = `${ICON.trash}<span>Delete</span>`
+    capMenu.replaceChildren(
+      h('button', { type: 'button', class: 'phpmv-menu-item', onclick: () => {
+        capMenu.hidden = true
+        leaveCaption()
+        selCaption = c.id
+        drawInspector()
+        focusCaption()
+      } }, 'Edit'),
+      del)
+    capMenu.hidden = false
+  }
+  tlWrap.append(capMenu)
 
   function drawCaptionLane() {
     if (!capLane)
@@ -1005,9 +1077,13 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       'title': `${c.text} at ${clock(c.at, true)}`,
       'onclick': (e: MouseEvent) => {
         e.stopPropagation()
+        if (selCaption !== c.id)
+          leaveCaption()
         selCaption = c.id
         drawInspector()
       },
+      'ondblclick': (e: MouseEvent) => e.stopPropagation(),
+      'oncontextmenu': (e: MouseEvent) => captionMenu(c, e),
     }, c.text || '…')))
   }
 
@@ -1017,7 +1093,22 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       if (redraw)
         drawInspector()
     }
-    const text = h('input', { 'class': 'phpmv-input phpmv-cap-text', 'value': c.text, 'maxlength': '80', 'aria-label': 'Caption text', 'oninput': () => set({ text: text.value }, false) })
+    const text = h('input', { 'class': 'phpmv-input phpmv-cap-text', 'value': c.text, 'maxlength': '80', 'placeholder': 'Type the words (left empty, it goes)', 'aria-label': 'Caption text', 'oninput': () => set({ text: text.value }, false), 'onkeydown': (e: KeyboardEvent) => {
+      // Enter or Esc closes it (Esc still panics in playhound, as everywhere).
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        leaveCaption()
+        drawInspector()
+      }
+    }, 'onblur': () => {
+      // Clicked away from a caption left empty: it goes.
+      setTimeout(() => {
+        if (selCaption === c.id && !inspector.contains(document.activeElement) && !app.state().captions.find(x => x.id === c.id)?.text.trim()) {
+          leaveCaption()
+          drawInspector()
+        }
+      }, 150)
+    } })
+    inspector.classList.add('phpmv-insp-cap')
     const lasts = c.until === 'beats' ? String(c.beats) : c.until
     inspector.replaceChildren(
       h('div', { class: 'phpmv-capedit' },
@@ -1036,15 +1127,17 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
             if (!player.state().playing)
               void app.play()
           } }, 'Play it'),
-          h('button', { type: 'button', class: 'phpmv-btn phpmv-danger', onclick: () => {
-            app.removeCaption(c.id)
-            selCaption = null
-            drawInspector()
-          } }, 'Delete'),
+          trashBtn(() => deleteCaption(c.id)),
           h('button', { type: 'button', class: 'phpmv-btn', onclick: () => {
-            selCaption = null
+            leaveCaption()
             drawInspector()
           } }, 'Done'))))
+  }
+
+  function trashBtn(onclick: () => void) {
+    const b = h('button', { type: 'button', class: 'phpmv-btn phpmv-danger', title: 'Delete this caption (Delete)', onclick })
+    b.innerHTML = `${ICON.trash}<span>Delete</span>`
+    return b
   }
 
   /** A beat earlier or later than t. */
@@ -1062,7 +1155,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   function move(dir: 1 | -1) {
     const st = app.state()
     const i = neighbourShot(st.shots, st.selected, dir, player.state().time)
-    selCaption = null
+    leaveCaption()
     if (i >= 0) {
       app.select(i)
       scrollTo(i)
@@ -1073,6 +1166,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   // ─── Keys ────────────────────────────────────────────────────────────────
   function onKey(e: KeyboardEvent) {
+    // Ours while the page shows and the focus is in it, or nowhere (a cut redrawn under it).
+    const focus = document.activeElement
+    if (!root.isConnected || (focus && focus !== document.body && !root.contains(focus)))
+      return
     const t = e.target as HTMLElement | null
     const typing = !!t && (t.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
     const act = keyAction(e, typing)
@@ -1091,6 +1188,14 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       move(act === 'next' ? 1 : -1)
     else if (act === 'help')
       toggleHelp()
+    else if (act === 'undo') {
+      if (!app.undo())
+        flashHint('Nothing to undo.')
+      selCaption = st.captions.some(c => c.id === selCaption) ? selCaption : null
+      drawInspector()
+    }
+    else if (act === 'delete' && selCaption)
+      deleteCaption(selCaption)
     else if (act === 'like' && st.selected >= 0)
       void app.like(st.selected)
     else if (act === 'ban' && st.selected >= 0)
@@ -1100,7 +1205,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     else if (act === 'louder' || act === 'quieter')
       app.setVolume(app.volume().volume + (act === 'louder' ? 0.05 : -0.05))
   }
-  root.addEventListener('keydown', onKey)
+  // On the document, first (capture): keys still work after a redraw took the focused element away.
+  document.addEventListener('keydown', onKey, true)
   // Clicks outside a popover close it.
   const onDown = (e: PointerEvent) => {
     const t = e.target as Node
@@ -1108,6 +1214,13 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       projMenu.hidden = true
     if (!helpPop.hidden && !helpPop.contains(t) && !helpBtn.contains(t))
       helpPop.hidden = true
+    if (!capMenu.hidden && !capMenu.contains(t))
+      capMenu.hidden = true
+    // Clicked away from a caption being written, still empty: it goes.
+    if (selCaption && !inspector.contains(t) && !(capLane?.contains(t)) && !capMenu.contains(t) && !app.state().captions.find(x => x.id === selCaption)?.text.trim()) {
+      leaveCaption()
+      drawInspector()
+    }
   }
   document.addEventListener('pointerdown', onDown, true)
 
@@ -1214,7 +1327,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     cancelAnimationFrame(raf)
     unsubscribe()
     ro.disconnect()
-    root.removeEventListener('keydown', onKey)
+    document.removeEventListener('keydown', onKey, true)
     document.removeEventListener('pointerdown', onDown, true)
     if (document.fullscreenElement === playerBox)
       void document.exitFullscreen().catch(() => {})

@@ -95,11 +95,16 @@ export function poolAdvice(count: number, durationS: number): { level: 'error' |
   return null
 }
 
-export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter' | 'like' | 'ban'
+export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter' | 'like' | 'ban' | 'undo' | 'delete'
 
 /** What a key does on the page; null when it isn't ours (or the user is typing). Esc is never ours: it's panic. */
 export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }, typing: boolean): KeyAction | null {
-  if (typing || e.ctrlKey || e.metaKey || e.altKey)
+  if (typing)
+    return null
+  // Ctrl+Z (Cmd+Z): undo; any other modifier key isn't ours.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z'))
+    return 'undo'
+  if (e.ctrlKey || e.metaKey || e.altKey)
     return null
   switch (e.key) {
     case ' ': return 'play'
@@ -111,10 +116,31 @@ export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean
     case 'm': case 'M': return 'mute'
     case 'u': case 'U': return 'like'
     case 'd': case 'D': return 'ban'
+    case 'Delete': case 'Backspace': return 'delete'
     case 'ArrowUp': case '+': case '=': return 'louder'
     case 'ArrowDown': case '-': return 'quieter'
     default: return null
   }
+}
+
+/**
+ * How many cuts a plan has, said one way everywhere: `cuts` the planned cuts
+ * (a split screen's panels are one cut; flash parts' deck runs aren't
+ * cuts), `changes` how often the picture changes (every flash cut too).
+ */
+export function cutCounts(shots: readonly Cut[], shown: readonly Cut[]): { cuts: number, changes: number } {
+  const planned = new Set(shots.filter(s => s.lane === undefined).map(s => s.start.toFixed(3)))
+  const changes = new Set(shown.map(c => c.start.toFixed(3)))
+  return { cuts: planned.size, changes: changes.size }
+}
+
+/** Which planned cut (1-based, as cutCounts counts them) shot i is; 0 for a deck run. */
+export function cutNumber(shots: readonly Cut[], i: number): number {
+  const s = shots[i]
+  if (!s || s.lane !== undefined)
+    return 0
+  const starts = [...new Set(shots.filter(x => x.lane === undefined).map(x => x.start))].sort((a, b) => a - b)
+  return starts.findIndex(t => Math.abs(t - s.start) < 1e-6) + 1
 }
 
 /**

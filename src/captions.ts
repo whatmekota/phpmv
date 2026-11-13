@@ -76,6 +76,11 @@ export function nearestBeat(beats: readonly number[], t: number): number {
   return t - a < b - t ? a : b
 }
 
+/** The captions without `id` if its text is empty: a caption left blank goes when its editor closes. */
+export function dropIfEmpty(list: readonly Caption[], id: string | null): Caption[] {
+  return list.filter(c => c.id !== id || c.text.trim() !== '')
+}
+
 /** A caption on every drop that doesn't have one yet (within half a second). */
 export function captionsOnDrops(drops: readonly number[], existing: readonly Caption[], text: string, idFor: (i: number) => string): Caption[] {
   const add = drops.filter(d => !existing.some(c => Math.abs(c.at - d) < 0.5)).map((d, i) => ({ ...CAPTION_DEFAULTS, id: idFor(i), at: d, text, until: 'beats' as const, beats: 4 }))
