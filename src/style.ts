@@ -62,6 +62,8 @@ export const CSS = `
 .phpmv-song-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phpmv-pmv { display: flex; gap: 10px; align-items: center; }
 .phpmv-grow { flex: 1; min-width: 0; }
+.phpmv-tempo { display: flex; flex-direction: column; gap: 8px; }
+.phpmv-warn-text { color: color-mix(in srgb, #e8b339 75%, var(--text)); }
 .phpmv-energy { width: 100%; height: 32px; display: block; border-radius: 6px; background: var(--bg-900, rgba(0,0,0,.2)); }
 
 .phpmv-thumb { width: 72px; aspect-ratio: 16 / 9; flex: none; border-radius: 5px; background: hsl(var(--hue, 330) 35% 25%) center / cover no-repeat; }

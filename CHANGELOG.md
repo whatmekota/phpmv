@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- **Strokes per beat** on the song card (Make, when your device follows the music): ½ · 1 · 2, with the strokes a minute each makes (e.g. 92 · 185 · 370). One stroke a beat by default, what a PMV is expected to do: before, a fast song (185 bpm) fell outside playhound's music band and the device stroked every other beat. The clips follow the device's strokes as before. Held under your speed ceiling: when the choice is over it, the card says so (raise it in Device settings) and strokes at the nearest rate that fits.
+- **Beat detection**: Half · As found · Double, for a song whose beats were heard an octave off. The cuts, bars, the clips' strokes, the device's script, the timeline and the song's facts all follow the new grid (downbeats kept aligned; no beats added inside gaps). Also in Re-video when it cuts on the soundtrack's beats.
+- Both are saved with the project, plan again keeping locked cuts where they still fit, and Ctrl+Z undoes them.
+
 ## 0.4.1
 
 - **The page fits the window**: the picture takes what height the transport, the timeline and the inspector leave, and shrinks first (sized by width and height), so the inspector is never cut off; a very short window scrolls. Checked at 1810×920, 1500×800 and 1280×700.

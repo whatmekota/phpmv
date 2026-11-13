@@ -296,7 +296,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       buildClips()
     if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill)
       keepFolds(stepStyle, buildStyle)
-    if (patch.beats !== undefined || patch.skip !== undefined)
+    if (patch.beats !== undefined || patch.skip !== undefined || patch.spb !== undefined || patch.tempo !== undefined)
       buildSource()
   }
 
@@ -354,6 +354,40 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }
   }
 
+  /**
+   * The song's tempo: how many strokes a beat the device makes (Make, on the
+   * music), held under the speed ceiling; and the beat grid as found, or at
+   * half or double for a song heard an octave off.
+   */
+  function tempoControls(): HTMLElement | null {
+    const st = app.state()
+    const a = st.analysis
+    const raw = app.rawBpm()
+    const s = st.settings
+    if (!a || !raw)
+      return null
+    const out = h('div', { class: 'phpmv-tempo' })
+    if (s.mode === 'make' && s.device === 'auto') {
+      const k = app.strokes()
+      const per = (v: number) => (v === 0.5 ? 'every other beat' : v === 1 ? 'every beat' : 'twice a beat')
+      const note = k.limited
+        ? `Your speed ceiling is ${Math.round(k.ceiling)}/min: raise it in Device settings to stroke ${per(k.asked)}. Strokes ${per(k.spb)} (${Math.round(k.rate)}/min) for now.`
+        : `Your device strokes ${per(k.spb)}: ${Math.round(k.rate)} a minute.`
+      const opt = (v: 0.5 | 1 | 2, label: string) => ({ value: String(v) as '0.5' | '1' | '2', label: `${label} \u00b7 ${Math.round(a.bpm * v)}`, title: `${Math.round(a.bpm * v)} strokes a minute${a.bpm * v > k.ceiling ? ' (over your speed ceiling)' : ''}` })
+      const hint = h('span', { class: `phpmv-hint${k.limited ? ' phpmv-warn-text' : ''}` }, note)
+      out.append(h('div', { class: 'phpmv-field' }, h('span', { class: 'phpmv-label' }, 'Strokes per beat'),
+        segmented(String(s.spb) as '0.5' | '1' | '2', [opt(0.5, '\u00bd'), opt(1, '1'), opt(2, '2')], v => set({ spb: Number(v) as 0.5 | 1 | 2 }), 'Strokes per beat'), hint))
+    }
+    if (s.mode === 'make' || st.beatsFrom === 'audio') {
+      out.append(field('Beat detection', segmented(String(s.tempo) as '0.5' | '1' | '2', [
+        { value: '0.5', label: 'Half', title: `${Math.round(raw / 2)} bpm` },
+        { value: '1', label: `As found \u00b7 ${Math.round(raw)}`, title: `${Math.round(raw)} bpm, as the beats were found` },
+        { value: '2', label: 'Double', title: `${Math.round(raw * 2)} bpm` },
+      ], v => set({ tempo: Number(v) as 0.5 | 1 | 2 }), 'Beat detection'), 'Only if the beats were heard an octave off: the cuts, bars and strokes follow the new grid.'))
+    }
+    return out.childElementCount ? out : null
+  }
+
   function buildSource() {
     const st = app.state()
     const s = st.settings
@@ -382,6 +416,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
           h('div', { class: 'phpmv-muted phpmv-num' }, !st.songLoaded ? 'Pick this song again to play the project.' : factLine || 'Finding the beats…'))
         if (a && st.songLoaded)
           card.append(energyStrip(32, facts!.drops, a.duration))
+        const tempo = tempoControls()
+        if (tempo && st.songLoaded)
+          card.append(tempo)
         card.append(h('div', { class: 'phpmv-row' },
           h('label', { class: 'phpmv-btn phpmv-file' }, input, st.songLoaded ? 'Change…' : 'Pick it…'),
           h('button', { type: 'button', class: 'phpmv-btn', onclick: () => app.removeSong() }, 'Remove')))
@@ -441,7 +478,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }, 'onchange': () => set({ skip: Number(skip.value) / 100 }) })
     stepSource.append(h('details', { class: 'phpmv-more' }, h('summary', {}, 'Reading its beats'),
       field('Cut on the beats of', select(s.beats, [['auto', 'Its soundtrack if clear, else its script'], ['audio', 'Its soundtrack'], ['script', 'Its script']], v => set({ beats: v as BeatSource }))),
-      field('Skip strokes shorter than', h('div', { class: 'phpmv-row' }, skip, skipVal), 'A stroke that travels less than this much of the range isn’t a beat: a small flick or bounce becomes part of the stroke around it. 0% counts every stroke.')))
+      field('Skip strokes shorter than', h('div', { class: 'phpmv-row' }, skip, skipVal), 'A stroke that travels less than this much of the range isn’t a beat: a small flick or bounce becomes part of the stroke around it. 0% counts every stroke.'),
+      tempoControls()))
   }
 
   // ─── Step 2: the clips ───────────────────────────────────────────────────
@@ -1191,6 +1229,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     else if (act === 'undo') {
       if (!app.undo())
         flashHint('Nothing to undo.')
+      // An undone strokes-per-beat or beat-detection change: the song card and the style show it.
+      buildSource()
+      keepFolds(stepStyle, buildStyle)
       selCaption = st.captions.some(c => c.id === selCaption) ? selCaption : null
       drawInspector()
     }

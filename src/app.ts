@@ -14,6 +14,7 @@ import { buildUps, clipRamp, speedRamp } from './ramps'
 import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack } from './taste'
 import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops, dropIfEmpty } from './captions'
 import { createUndo } from './undo'
+import { scaleTempo, strokeBand, strokeRate } from './tempo'
 import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
@@ -145,6 +146,14 @@ export function createApp(ctx: PluginContext) {
   let pmvActions: Action[] | null = null
   /** What the analysis was made from, so it's redone only when that changes. */
   let analysisKey = ''
+  /** The analysis as found; st.analysis is it at the chosen beat detection (half, double). */
+  let rawAnalysis: MusicAnalysis | null = null
+  function applyTempo() {
+    const t = st.settings.tempo
+    // Re-video on its script's beats: those are read at a beat level already.
+    st.analysis = rawAnalysis && t !== 1 && (st.settings.mode === 'make' || st.beatsFrom === 'audio') ? scaleTempo(rawAnalysis, t) : rawAnalysis
+  }
+  let musicKey = ''
   let musicActions: Action[] | null = null
   /** The cuts' places as shown, and the planner's slots (the cuts outside flash parts, and the decks' runs in them). */
   let display: Slot[] = []
@@ -172,9 +181,11 @@ export function createApp(ctx: PluginContext) {
   const fps = new Map<string, string>()
   let prefs: Prefs = NO_PREFS
   /** Undo for cut and caption edits (and reshuffles): what they changed, before. */
-  interface Snapshot { shots: Cut[], cuts: Cut[], captions: Caption[], prefs: Prefs }
+  interface Snapshot { shots: Cut[], cuts: Cut[], captions: Caption[], prefs: Prefs, settings?: Settings }
   const undos = createUndo<Snapshot>(30)
-  const snapshot = (label: string) => undos.push({ shots: st.shots, cuts: st.cuts, captions: st.captions, prefs }, label)
+  const snapshot = (label: string, settings?: Settings) => undos.push({ shots: st.shots, cuts: st.cuts, captions: st.captions, prefs, ...(settings ? { settings } : {}) }, label)
+  /** The settings before a strokes-per-beat or beat-detection change, for its undo step. */
+  let settingsBefore: Settings | undefined
   /** The caption whose text is being typed: one undo step for all of it. */
   let typingCaption: string | null = null
 
@@ -256,17 +267,20 @@ export function createApp(ctx: PluginContext) {
     if (!songFile)
       return null
     const key = `song:${songFile.name}:${songFile.size}:${songFile.lastModified}`
-    if (analysisKey === key && st.analysis)
+    if (analysisKey === key && rawAnalysis) {
+      applyTempo()
       return st.analysis
+    }
     setBusy('Finding the beats…', 0)
     const a = await ctx.music.analyse(songFile, { onProgress: f => setBusy('Finding the beats…', f) })
     if (!a)
       throw new Error('Couldn’t read the music in that file.')
-    st.analysis = a
+    rawAnalysis = a
     st.beatsFrom = 'audio'
     analysisKey = key
     musicActions = null
-    return a
+    applyTempo()
+    return st.analysis
   }
 
   async function pmvScript(): Promise<Action[] | null> {
@@ -283,8 +297,10 @@ export function createApp(ctx: PluginContext) {
       return null
     const pref = st.settings.beats
     const key = `pmv:${id}:${pref}:${st.settings.skip}`
-    if (analysisKey === key && st.analysis)
+    if (analysisKey === key && rawAnalysis) {
+      applyTempo()
       return st.analysis
+    }
     const all = await videos()
     const v = all.find(x => x.id === id)
     const actions = await pmvScript()
@@ -297,17 +313,34 @@ export function createApp(ctx: PluginContext) {
     const pick = chooseBeats(fromAudio, fromScript, pref)
     if (!pick)
       throw new Error('Couldn’t find beats in that PMV: no soundtrack to read and too little script.')
-    st.analysis = pick.analysis
+    rawAnalysis = pick.analysis
     st.beatsFrom = pick.from
     analysisKey = key
-    return pick.analysis
+    applyTempo()
+    return st.analysis
   }
 
   /** The music's script, as playhound makes it: what the device plays in Make. */
   function musicScript(a: MusicAnalysis): Action[] {
-    if (!musicActions)
-      musicActions = cleanActions(ctx.music.script(a))
+    const r = strokeInfo(a)
+    const key = `${a.bpm}|${a.beats.length}|${r.rate}`
+    if (!musicActions || musicKey !== key) {
+      // A band around the chosen rate, so it strokes at that subdivision.
+      musicActions = cleanActions(ctx.music.script(a, strokeBand(r.rate)))
+      musicKey = key
+    }
     return musicActions
+  }
+
+  /** The device's stroke rate for the chosen strokes per beat, under the user's speed ceiling. */
+  function strokeInfo(a: MusicAnalysis | null = st.analysis) {
+    let ceiling = 150
+    try {
+      ceiling = ctx.motion.readout().maxSpm || 150
+    }
+    catch {}
+    const bpm = a?.bpm ?? 0
+    return { bpm, asked: st.settings.spb, ceiling, ...strokeRate(bpm, st.settings.spb, ceiling) }
   }
 
   // ─── The pool ────────────────────────────────────────────────────────────
@@ -583,7 +616,7 @@ export function createApp(ctx: PluginContext) {
     player.setFx(scheduleFx(cues, t, st.seed, reduced), t.flashColor === 'accent' ? accent : '#fff')
   }
 
-  async function makePlan(seed: number) {
+  async function makePlan(seed: number, label?: string) {
     await run('Planning', async (gen) => {
       await prepare(seed)
       if (gen !== generation)
@@ -592,8 +625,9 @@ export function createApp(ctx: PluginContext) {
       // Let the page paint the notice before the (synchronous) planning.
       await new Promise(r => setTimeout(r, 30))
       const shots = plan(planInput(seed, st.shots.filter(c => c.locked)))
+      const before = settingsBefore
       if (st.shots.length)
-        snapshot(seed === st.seed ? 'Make again' : 'Reshuffle')
+        snapshot(label ?? (seed === st.seed ? 'Make again' : 'Reshuffle'), label ? before : undefined)
       st.seed = seed
       repicks.clear()
       // The sound already loaded (the song picked, or an earlier plan) stays where it is.
@@ -756,6 +790,10 @@ export function createApp(ctx: PluginContext) {
     unplayable: () => unplayable as ReadonlySet<string>,
 
     volume: () => vol,
+    /** The device's strokes for the song (Make): the chosen strokes per beat, the rate it gets, the ceiling. */
+    strokes: () => strokeInfo(),
+    /** The tempo as found, before beat detection's half or double. */
+    rawBpm: () => rawAnalysis?.bpm ?? null,
     setVolume(v: number) {
       vol = { volume: Math.max(0, Math.min(1, Math.round(v * 100) / 100)), muted: false }
       applyVolume()
@@ -784,6 +822,7 @@ export function createApp(ctx: PluginContext) {
         st.selected = -1
         st.project = null
         st.analysis = null
+        rawAnalysis = null
         analysisKey = ''
         player.unload()
         void loadPlayer().catch(() => {})
@@ -791,6 +830,19 @@ export function createApp(ctx: PluginContext) {
       if (patch.fx) {
         scheduleTransitions()
         showCaptions()
+      }
+      if (st.settings.spb !== before.spb || st.settings.tempo !== before.tempo) {
+        applyTempo()
+        musicActions = null
+        // The device's strokes (and the clips lined up with them) change: plan again, locked cuts kept where they still fit.
+        if (st.shots.length) {
+          settingsBefore = before
+          void makePlan(st.seed, st.settings.tempo !== before.tempo ? 'Beat detection' : 'Strokes per beat').then(() => {
+            settingsBefore = undefined
+          })
+        }
+        if (ext?.active)
+          refollow()
       }
       if (st.settings.device !== before.device) {
         musicActions = null
@@ -842,6 +894,7 @@ export function createApp(ctx: PluginContext) {
       st.selected = -1
       st.project = null
       st.analysis = null
+      rawAnalysis = null
       analysisKey = ''
       player.unload()
       changed()
@@ -1026,6 +1079,7 @@ export function createApp(ctx: PluginContext) {
         pmvActions = null
         st.pmv = p.pmv
         st.analysis = null
+        rawAnalysis = null
         analysisKey = ''
         player.unload()
         setShots(p.shots, p.cuts)
@@ -1048,6 +1102,7 @@ export function createApp(ctx: PluginContext) {
           st.song = p.song
           st.songLoaded = false
           st.analysis = null
+          rawAnalysis = null
           analysisKey = ''
           player.unload()
           ctx.ui.toast(`Pick “${p.song.name}” to play this project`)
@@ -1122,6 +1177,14 @@ export function createApp(ctx: PluginContext) {
       typingCaption = null
       prefs = u.state.prefs
       savePrefs()
+      if (u.state.settings) {
+        st.settings = u.state.settings
+        saveSettings()
+        applyTempo()
+        musicActions = null
+        if (ext?.active)
+          refollow()
+      }
       st.captions = u.state.captions
       setShots(u.state.shots, u.state.cuts)
       ctx.ui.toast(`Undone: ${u.label}`)
@@ -1173,6 +1236,7 @@ export function createApp(ctx: PluginContext) {
       st.song = null
       st.songLoaded = false
       st.analysis = null
+      rawAnalysis = null
       analysisKey = ''
       st.shots = []
       st.cuts = []

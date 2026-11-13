@@ -26,7 +26,7 @@ In playhound: **Settings → Plugins → Load from folder…** and pick this fol
 
 Three steps down the side, then **Make PMV** at the foot (it says what's missing until it can go):
 
-1. **Song**: an audio file, or a video to take the sound from. playhound finds its beats (a few seconds a minute of music, kept after); the step shows its length, tempo, breakdowns and drops, with an energy strip.
+1. **Song**: an audio file, or a video to take the sound from. playhound finds its beats (a few seconds a minute of music, kept after); the step shows its length, tempo, breakdowns and drops, with an energy strip. **Strokes per beat** (½ · 1 · 2) sets how fast your device strokes to it, one a beat by default, within your speed ceiling; **Beat detection** (half, as found, double) is for a song whose beats were heard an octave off.
 2. **Clips**: which scripted videos may appear. Tags as chips (any or all), a playlist, a folder, starred only, landscape or portrait. It shows how many match, a few of them, and warns when that's few for the song.
 3. **Style**: the pace, what your device follows, the transitions.
 
@@ -92,7 +92,7 @@ npm run typecheck
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
+The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/tempo.ts` (strokes per beat, half or double beats), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
 
 ## License
 

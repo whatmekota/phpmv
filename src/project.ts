@@ -36,6 +36,10 @@ export interface Settings {
   skip: number
   /** Crop clips to fill the frame, or show them whole. */
   fill: boolean
+  /** Make: device strokes per beat (the music script's rate), held under the speed ceiling. */
+  spb: 0.5 | 1 | 2
+  /** The beat grid as found, or at half or double (for a song heard an octave off). */
+  tempo: 0.5 | 1 | 2
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -48,6 +52,8 @@ export const DEFAULT_SETTINGS: Settings = {
   beats: 'auto',
   skip: 0,
   fill: true,
+  spb: 1,
+  tempo: 1,
 }
 
 export interface Project {
@@ -110,6 +116,8 @@ export function readSettings(x: unknown): Settings {
     beats: oneOf(o.beats, ['auto', 'audio', 'script'] as const, d.beats),
     skip: Math.max(0, Math.min(0.6, num(o.skip, d.skip))),
     fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
+    spb: o.spb === 0.5 || o.spb === 2 ? o.spb : 1,
+    tempo: o.tempo === 0.5 || o.tempo === 2 ? o.tempo : 1,
   }
 }
 
