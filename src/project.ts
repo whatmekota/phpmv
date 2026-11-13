@@ -174,3 +174,11 @@ export function parseProjects(x: unknown): Project[] {
 export function upsert(list: readonly Project[], p: Project): Project[] {
   return [p, ...list.filter(q => q.id !== p.id)].sort((a, b) => b.savedAt - a.savedAt).slice(0, MAX_PROJECTS)
 }
+
+/**
+ * What makes a project what it is, as one string: its settings, its seed and
+ * its planned cuts. Unsaved changes show when it differs from the saved one.
+ */
+export function projectSignature(settings: Settings, seed: number, shots: readonly Cut[]): string {
+  return JSON.stringify([settings, seed, shots.map(c => [c.video, c.start.toFixed(2), c.from.toFixed(2), c.rate.toFixed(3), c.lane ?? -1, c.locked ? 1 : 0])])
+}

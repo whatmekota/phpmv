@@ -12,7 +12,7 @@ import { assignLanes } from './lanes'
 import { createPlayer } from './player'
 import { plan, repick } from './planner'
 import { filterPool, needsSize } from './pool'
-import { DEFAULT_SETTINGS, parseProjects, readSettings, upsert } from './project'
+import { DEFAULT_SETTINGS, parseProjects, projectSignature, readSettings, upsert } from './project'
 import { PRESETS } from './rules'
 import { newSeed, rng } from './rng'
 import { analysisFromScript, beatStrokes, chooseBeats } from './scriptBeats'
@@ -140,6 +140,8 @@ export function createApp(ctx: PluginContext) {
   let extTimer: ReturnType<typeof setInterval> | undefined
   /** Bumped by anything that makes a running plan stale. */
   let generation = 0
+  /** What the open project was when last saved or opened (projectSignature). */
+  let savedSig: string | null = null
 
   // ─── Saved bits ──────────────────────────────────────────────────────────
   const ready = (async () => {
@@ -151,6 +153,16 @@ export function createApp(ctx: PluginContext) {
   })()
 
   const saveSettings = () => ctx.storage.set('settings', st.settings).catch(() => {})
+
+  // The sound's volume and mute, kept across sessions.
+  let vol = { volume: 1, muted: false }
+  let volTimer: ReturnType<typeof setTimeout> | undefined
+  function applyVolume() {
+    player.setVolume(vol.volume, vol.muted)
+    clearTimeout(volTimer)
+    volTimer = setTimeout(() => void ctx.storage.set('volume', vol).catch(() => {}), 300)
+    changed()
+  }
 
   // ─── The player ──────────────────────────────────────────────────────────
   const titles = new Map<string, string>()
@@ -167,6 +179,13 @@ export function createApp(ctx: PluginContext) {
   })
   player.setFill(st.settings.fill)
   player.onChange(() => changed())
+  void ctx.storage.get<{ volume?: unknown, muted?: unknown }>('volume').then((v) => {
+    if (v && typeof v === 'object') {
+      vol = { volume: typeof v.volume === 'number' && Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1, muted: v.muted === true }
+      player.setVolume(vol.volume, vol.muted)
+      changed()
+    }
+  }).catch(() => {})
   player.onEnded(() => sendUpdate())
 
   // ─── Library ─────────────────────────────────────────────────────────────
@@ -540,6 +559,16 @@ export function createApp(ctx: PluginContext) {
     title: (id: string) => titles.get(id) ?? id,
     unplayable: () => unplayable as ReadonlySet<string>,
 
+    volume: () => vol,
+    setVolume(v: number) {
+      vol = { volume: Math.max(0, Math.min(1, Math.round(v * 100) / 100)), muted: false }
+      applyVolume()
+    },
+    setMuted(muted: boolean) {
+      vol = { ...vol, muted }
+      applyVolume()
+    },
+
     setSettings(patch: Partial<Settings>) {
       const before = st.settings
       // Picking a preset sets its rules; changing a rule makes the pace Custom (readSettings).
@@ -720,11 +749,15 @@ export function createApp(ctx: PluginContext) {
       return parseProjects(await ctx.storage.get('projects'))
     },
 
-    async saveProject(name: string) {
+    /** There are cuts not saved as they are (a new plan, a swap, a lock, other settings). */
+    dirty: () => st.shots.length > 0 && projectSignature(st.settings, st.seed, st.shots) !== savedSig,
+
+    /** Save the plan: over the open project, or as a new one. */
+    async saveProject(name: string, asNew = false) {
       if (!st.cuts.length)
         return
       const list = await app.projects()
-      const id = st.project?.id && st.project.name === name ? st.project.id : `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
+      const id = st.project?.id && !asNew ? st.project.id : `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
       const p: Project = {
         v: 1,
         id,
@@ -740,7 +773,20 @@ export function createApp(ctx: PluginContext) {
       }
       await ctx.storage.set('projects', upsert(list, p))
       st.project = { id: p.id, name: p.name }
+      savedSig = projectSignature(st.settings, st.seed, st.shots)
       ctx.ui.toast(`Saved “${p.name}”`, { tone: 'success' })
+      changed()
+    },
+
+    async renameProject(id: string, name: string) {
+      const list = await app.projects()
+      const p = list.find(q => q.id === id)
+      if (!p || !name.trim())
+        return
+      p.name = name.trim().slice(0, 120)
+      await ctx.storage.set('projects', list)
+      if (st.project?.id === id)
+        st.project = { id, name: p.name }
       changed()
     },
 
@@ -798,7 +844,42 @@ export function createApp(ctx: PluginContext) {
         }
         player.setCuts(st.cuts)
       }
+      savedSig = projectSignature(st.settings, st.seed, st.shots)
       changed()
+    },
+
+    /** Forget the song (Make): back to step 1. */
+    removeSong() {
+      app.stop()
+      if (songUrl)
+        URL.revokeObjectURL(songUrl)
+      songUrl = null
+      songFile = null
+      st.song = null
+      st.songLoaded = false
+      st.analysis = null
+      analysisKey = ''
+      st.shots = []
+      st.cuts = []
+      st.selected = -1
+      st.project = null
+      player.unload()
+      changed()
+    },
+
+    /** Play a clip's source video in playhound's own player, from `at` seconds. Stops the PMV. */
+    async openSource(video: string, at: number) {
+      app.stop()
+      try {
+        if (!(await ctx.playback.play(video))) {
+          ctx.ui.toast('That video isn’t in the library any more.', { tone: 'error' })
+          return
+        }
+        setTimeout(() => ctx.player.seek(at), 600)
+      }
+      catch (err) {
+        ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+      }
     },
 
     destroy() {

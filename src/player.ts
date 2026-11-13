@@ -68,6 +68,8 @@ export interface Player {
   pause: () => void
   seek: (t: number) => void
   setRate: (rate: number) => void
+  /** The sound's volume, 0-1, and mute. The clips are always muted. */
+  setVolume: (volume: number, muted: boolean) => void
   state: () => PlayerState
   /** Back to the start, paused, every clip let go. The song stays loaded. */
   stop: () => void
@@ -457,6 +459,10 @@ export function createPlayer(deps: PlayerDeps): Player {
       rate = Math.max(0.25, Math.min(4, r))
       audio.playbackRate = rate
       emit()
+    },
+    setVolume(v, muted) {
+      audio.volume = Math.max(0, Math.min(1, v))
+      audio.muted = muted
     },
     state,
     stop() {

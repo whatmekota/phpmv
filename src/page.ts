@@ -2,23 +2,26 @@ import type { App } from './app'
 import type { FxKind, FxPresetId, Transitions } from './fx'
 import type { Cut } from './planner'
 import type { DeviceSource, Project } from './project'
-import type { PoolFilter } from './pool'
-import type { Pace, Rules } from './rules'
+import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
-import { FX_KINDS, FX_NAMES, FX_PRESET_NAMES, FX_PRESETS, fxPresetOf } from './fx'
-import { filterPool, folders, looksLikePmv, parseTags } from './pool'
-import { PRESET_NAMES } from './rules'
+import { energyBins, keyAction, neighbourShot, poolAdvice, songFacts } from './facts'
+import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
+import { filterPool, folders, looksLikePmv } from './pool'
+import { PRESETS } from './rules'
 import { clock } from './schedule'
 
 /**
- * The page: the setup on the left (mode, song or PMV, clip pool, cuts,
- * projects), the picture with its transport on the right, the cut timeline
- * and the picked cut's details under it.
+ * The page. A sidebar of three steps (1 the song or PMV, 2 the clips, 3 the
+ * style) with the primary action, Make PMV, always at its foot; the picture
+ * beside it (a guide, the song's facts or the progress until there's a
+ * plan), the transport, the timeline (cuts over the song's energy, drops
+ * marked) and an inspector for the picked cut. Projects and the keys are in
+ * the header.
  *
- * Plain DOM. The setup is built once per mount (and again when the mode or
- * the library changes), so typing isn't interrupted; the rest updates in
- * place when the app says something changed, and the playhead every frame.
+ * Plain DOM. Each part is built by its own function and built again only
+ * when what it shows changes, so typing and open folds aren't disturbed;
+ * the playhead and the clock move every frame.
  */
 
 export interface PageDeps {
@@ -49,14 +52,24 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
   return el
 }
 
-function select(value: string, options: [string, string][], onChange: (v: string) => void, cls = ''): HTMLSelectElement {
-  const s = h('select', { class: `phpmv-input ${cls}`, onchange: () => onChange(s.value) }, ...options.map(([v, label]) => h('option', { value: v }, label)))
+function select(value: string, options: [string, string][], onChange: (v: string) => void, label?: string): HTMLSelectElement {
+  const s = h('select', { 'class': 'phpmv-input', 'aria-label': label, 'onchange': () => onChange(s.value) }, ...options.map(([v, l]) => h('option', { value: v }, l)))
   s.value = value
   return s
 }
 
 function field(label: string, control: Node, hint?: string): HTMLElement {
   return h('label', { class: 'phpmv-field' }, h('span', { class: 'phpmv-label' }, label), control, hint ? h('span', { class: 'phpmv-hint' }, hint) : null)
+}
+
+function check(on: boolean, label: string, onchange: (v: boolean) => void, title?: string) {
+  return h('label', { class: 'phpmv-check', title }, h('input', { type: 'checkbox', checked: on, onchange: (e: Event) => onchange((e.target as HTMLInputElement).checked) }), label)
+}
+
+/** A row of buttons, one pressed. */
+function segmented<T extends string>(value: T, options: { value: T, label: string, title?: string }[], onPick: (v: T) => void, label: string): HTMLElement {
+  return h('div', { 'class': 'phpmv-seg', 'role': 'radiogroup', 'aria-label': label }, ...options.map(o =>
+    h('button', { 'type': 'button', 'role': 'radio', 'aria-checked': String(o.value === value), 'class': o.value === value ? 'phpmv-on' : '', 'title': o.title, 'onclick': () => onPick(o.value) }, o.label)))
 }
 
 /** A colour of its own for each clip, so the timeline shows where a clip comes back. */
@@ -67,60 +80,162 @@ export function clipHue(id: string): number {
   return (x >>> 0) % 360
 }
 
+const svg = (body: string, size = 16, fill = false) => `<svg viewBox="0 0 16 16" width="${size}" height="${size}" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"'} aria-hidden="true">${body}</svg>`
 const ICON = {
-  play: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>',
-  pause: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>',
-  stop: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1"/></svg>',
-  full: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>',
-  lock: '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M5 7V5a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 13 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5v-5A1.5 1.5 0 0 1 4.5 7zm1.5 0h3V5a1.5 1.5 0 0 0-3 0z"/></svg>',
+  play: svg('<path d="M4 2.5v11l9-5.5z"/>', 16, true),
+  pause: svg('<path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/>', 16, true),
+  stop: svg('<rect x="3" y="3" width="10" height="10" rx="1"/>', 16, true),
+  full: svg('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
+  lock: svg('<path d="M5 7V5a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 13 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5v-5A1.5 1.5 0 0 1 4.5 7zm1.5 0h3V5a1.5 1.5 0 0 0-3 0z"/>', 12, true),
+  check: svg('<path d="M3.5 8.5l3 3 6-7"/>', 14),
+  shuffle: svg('<path d="M2 4.5h2.5c2 0 3 1.5 4 3.5s2 3.5 4 3.5H14M2 11.5h2.5c1.2 0 2-.6 2.7-1.5M10 4.5h4M12 2.5l2 2-2 2M12 9.5l2 2-2 2"/>'),
+  folder: svg('<path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/>'),
+  prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
+  next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
+  open: svg('<path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5v4H2.5V4h4"/>'),
+  x: svg('<path d="M4 4l8 8M12 4l-8 8"/>', 12),
+  vol: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/>'),
+  muted: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6l3.5 4M14.5 6L11 10"/>'),
 }
 
-const iconBtn = (svg: string, title: string, onclick: () => void, cls = '') => {
-  const b = h('button', { 'class': `phpmv-btn phpmv-icon ${cls}`, title, 'aria-label': title, onclick })
-  b.innerHTML = svg
+const iconBtn = (icon: string, title: string, onclick: () => void, cls = '') => {
+  const b = h('button', { 'type': 'button', 'class': `phpmv-btn phpmv-icon ${cls}`, title, 'aria-label': title, onclick })
+  b.innerHTML = icon
   return b
 }
+
+const PACE_CARDS: { id: Pace, name: string, desc: string }[] = [
+  { id: 'calm', name: 'Calm', desc: '2–4 bars a cut' },
+  { id: 'normal', name: 'Normal', desc: '1–4 bars, by loudness' },
+  { id: 'frantic', name: 'Frantic', desc: 'Half a bar to 2' },
+  { id: 'kick', name: 'Every kick', desc: 'Flash cuts in the drops, long in breakdowns' },
+  { id: 'beat', name: 'Every beat', desc: 'Flash cuts wherever the beat is steady' },
+  { id: 'beat2', name: 'Every 2 beats', desc: 'Flash cuts, a little calmer' },
+  { id: 'custom', name: 'Custom', desc: 'Your own cut rules (Advanced)' },
+]
 
 function fitWords(c: Cut, mode: string, device: string): string {
   if (!c.ratio)
     return c.spm ? 'held shot: no beat to follow' : 'no steady action fitted: shown at its own pace'
   const per = mode === 'revideo' || device === 'auto' ? 'device stroke' : 'beat'
   const how = c.ratio === 1 ? `a stroke per ${per}` : c.ratio < 1 ? `a stroke every other ${per}` : `two strokes per ${per}`
-  const on = c.error < 0.05 ? 'on the beat' : c.error < 0.15 ? 'close to the beat' : 'loosely on the beat'
-  return `${how} · ${c.spm} strokes/min · ${on}`
+  return `${how} · ${c.spm} strokes/min · ${onBeat(c)}`
+}
+
+const onBeat = (c: Cut) => (!c.ratio ? 'no beat' : c.error < 0.05 ? 'on the beat' : c.error < 0.15 ? 'close to the beat' : 'loosely on the beat')
+
+function lengthWords(c: Cut): string {
+  const beats = Math.round(c.bars * 4)
+  const n = !c.bars ? 'held' : beats % 4 === 0 ? `${beats / 4} bar${beats === 4 ? '' : 's'}` : `${beats} beat${beats === 1 ? '' : 's'}`
+  return `${n} (${(c.end - c.start).toFixed(1)} s)`
 }
 
 export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const { app } = deps
   const player = app.player
   root.classList.add('phpmv-root')
+  root.tabIndex = 0
+
+  // ─── Thumbnails, cached, a few at a time ─────────────────────────────────
+  const thumbs = new Map<string, string | null>()
+  const waiting = new Map<string, ((url: string | null) => void)[]>()
+  const queue: string[] = []
+  let loading = 0
+  function thumb(id: string, apply: (url: string | null) => void) {
+    if (thumbs.has(id)) {
+      apply(thumbs.get(id)!)
+      return
+    }
+    const list = waiting.get(id)
+    if (list) {
+      list.push(apply)
+      return
+    }
+    waiting.set(id, [apply])
+    queue.push(id)
+    pump()
+  }
+  function pump() {
+    while (loading < 3 && queue.length) {
+      const id = queue.shift()!
+      loading++
+      deps.thumbnail(id).catch(() => null).then((url) => {
+        loading--
+        thumbs.set(id, url)
+        for (const fn of waiting.get(id) ?? [])
+          fn(url)
+        waiting.delete(id)
+        pump()
+      })
+    }
+  }
+  const thumbBg = (el: HTMLElement, id: string) => thumb(id, (url) => {
+    if (url)
+      el.style.backgroundImage = `url("${url}")`
+  })
 
   // ─── Skeleton ────────────────────────────────────────────────────────────
-  const modeMake = h('button', { class: 'phpmv-seg', onclick: () => app.setSettings({ mode: 'make' }) }, 'Make')
-  const modeRe = h('button', { class: 'phpmv-seg', onclick: () => app.setSettings({ mode: 'revideo' }) }, 'Re-video')
+  const modeSeg = h('div', { class: 'phpmv-modes' })
+  const projBtn = h('button', { 'type': 'button', 'class': 'phpmv-btn phpmv-proj-btn', 'aria-haspopup': 'true', 'onclick': () => toggleProjects() })
+  const projMenu = h('div', { class: 'phpmv-pop phpmv-proj-menu', hidden: true })
   const status = h('div', { class: 'phpmv-status' })
-  const statusBar = h('div', { class: 'phpmv-progress' }, h('div'))
-  const head = h('header', { class: 'phpmv-head' }, h('div', { class: 'phpmv-title' }, 'phpmv'), h('div', { class: 'phpmv-segs', role: 'group' }, modeMake, modeRe), h('div', { class: 'phpmv-status-wrap' }, status, statusBar))
+  const helpBtn = h('button', { 'type': 'button', 'class': 'phpmv-btn phpmv-icon', 'title': 'Keys', 'aria-label': 'Keys', 'onclick': () => toggleHelp() }, '?')
+  const helpPop = h('div', { class: 'phpmv-pop phpmv-help', hidden: true },
+    h('h3', {}, 'Keys'),
+    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
+      .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))))
+  const head = h('header', { class: 'phpmv-head' },
+    h('div', { class: 'phpmv-brand' }, 'phpmv'),
+    modeSeg,
+    h('div', { class: 'phpmv-proj' }, projBtn, projMenu),
+    status,
+    h('div', { class: 'phpmv-help-wrap' }, helpBtn, helpPop))
 
-  const setup = h('aside', { class: 'phpmv-setup' })
-  const screenWrap = h('div', { class: 'phpmv-screen-wrap', ondblclick: () => fullscreen() }, player.el)
-  const playBtn = iconBtn(ICON.play, 'Play', () => void app.play(), 'phpmv-primary')
+  const steps = h('div', { class: 'phpmv-steps' })
+  const stepSource = h('section', { class: 'phpmv-step' })
+  const stepClips = h('section', { class: 'phpmv-step' })
+  const stepStyle = h('section', { class: 'phpmv-step' })
+  steps.append(stepSource, stepClips, stepStyle)
+  const makeBtn = h('button', { type: 'button', class: 'phpmv-btn phpmv-primary phpmv-make', onclick: () => void app.plan() }, 'Make PMV')
+  const shuffleBtn = h('button', { type: 'button', class: 'phpmv-btn', title: 'Other clips for the same cuts; locked cuts stay (R)', onclick: () => void app.reshuffle() })
+  shuffleBtn.innerHTML = `${ICON.shuffle}<span>Reshuffle</span>`
+  const footPlay = h('button', { type: 'button', class: 'phpmv-btn', onclick: () => void app.play() })
+  const footHint = h('div', { class: 'phpmv-foot-hint' })
+  const foot = h('div', { class: 'phpmv-foot' }, footHint, makeBtn, h('div', { class: 'phpmv-row' }, shuffleBtn, footPlay))
+  const sidebar = h('aside', { class: 'phpmv-side' }, steps, foot)
+
+  const guide = h('div', { class: 'phpmv-guide' })
+  const screenWrap = h('div', { class: 'phpmv-screen-wrap', ondblclick: () => fullscreen() }, player.el, guide)
+  /** The picture and its transport: what goes full screen, so the controls (and the volume) come along. */
+  const playerBox = h('div', { class: 'phpmv-player' }, screenWrap)
+  const playBtn = iconBtn(ICON.play, 'Play (Space)', () => void app.play(), 'phpmv-primary')
   const stopBtn = iconBtn(ICON.stop, 'Stop', () => app.stop())
   const timeLabel = h('span', { class: 'phpmv-time phpmv-num' }, '0:00 / 0:00')
-  const seek = h('input', { type: 'range', class: 'phpmv-seek', min: '0', max: '1000', value: '0', step: '1', oninput: () => {
+  const seek = h('input', { 'type': 'range', 'class': 'phpmv-seek', 'min': '0', 'max': '1000', 'value': '0', 'step': '1', 'aria-label': 'Position', 'oninput': () => {
     const d = player.state().duration
     if (d)
       app.seek((Number(seek.value) / 1000) * d)
   } })
   const follow = h('span', { class: 'phpmv-follow' })
   const fullBtn = iconBtn(ICON.full, 'Full screen (double-click the picture)', () => fullscreen())
-  const saveScript = h('button', { class: 'phpmv-btn', onclick: () => void app.saveFunscript() }, 'Save funscript')
-  const transport = h('div', { class: 'phpmv-transport' }, playBtn, stopBtn, timeLabel, seek, follow, fullBtn, saveScript)
+  const saveScript = h('button', { type: 'button', class: 'phpmv-btn', title: 'Save the script your device plays as a .funscript', onclick: () => void app.saveFunscript() }, 'Save funscript')
+  // The sound's volume (the song, or the PMV's own); the clips stay muted.
+  const muteBtn = iconBtn(ICON.vol, 'Mute (M)', () => app.setMuted(!app.volume().muted))
+  const volume = h('input', { 'type': 'range', 'class': 'phpmv-volume', 'min': '0', 'max': '100', 'step': '1', 'aria-label': 'Volume', 'title': 'Volume (↑ ↓)', 'oninput': () => app.setVolume(Number(volume.value) / 100) })
+  volume.addEventListener('wheel', (e) => {
+    e.preventDefault()
+    app.setVolume(app.volume().volume + (e.deltaY < 0 ? 0.05 : -0.05))
+  }, { passive: false })
+  const transport = h('div', { class: 'phpmv-transport' }, playBtn, stopBtn, timeLabel, seek, h('div', { class: 'phpmv-vol' }, muteBtn, volume), follow, fullBtn, saveScript)
+
   const track = h('div', { class: 'phpmv-tl-track' })
-  const timeline = h('div', { class: 'phpmv-tl', tabindex: '0' }, track)
-  const details = h('div', { class: 'phpmv-cut' })
-  const stage = h('section', { class: 'phpmv-stage' }, screenWrap, transport, timeline, details)
-  const main = h('div', { class: 'phpmv-main' }, setup, stage)
+  const timeline = h('div', { 'class': 'phpmv-tl', 'aria-label': 'Timeline' }, track)
+  const tip = h('div', { class: 'phpmv-tip', hidden: true })
+  const tlWrap = h('div', { class: 'phpmv-tl-wrap' }, timeline, tip)
+  const inspector = h('div', { class: 'phpmv-insp' })
+  playerBox.append(transport)
+  const stage = h('section', { class: 'phpmv-stage' }, playerBox, tlWrap, inspector)
+  const main = h('div', { class: 'phpmv-main' }, sidebar, stage)
   const page = h('div', { class: 'phpmv' }, head, main)
   root.append(page)
 
@@ -128,403 +243,759 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     if (document.fullscreenElement)
       void document.exitFullscreen().catch(() => {})
     else
-      void screenWrap.requestFullscreen().catch(() => {})
+      void playerBox.requestFullscreen().catch(() => {})
   }
 
   // ─── Library-backed lists ────────────────────────────────────────────────
   let lib: LibraryVideo[] = []
   let projects: Project[] = []
-
   async function loadLists() {
-    try {
-      lib = await app.videos()
-    }
-    catch {
-      lib = []
-    }
+    lib = await app.videos().catch(() => [])
     projects = await app.projects().catch(() => [])
-    buildSetup()
+    buildAll()
   }
 
-  // ─── Setup ───────────────────────────────────────────────────────────────
-  let countLine: HTMLElement | null = null
-  let planBtn: HTMLButtonElement | null = null
-  let shuffleBtn: HTMLButtonElement | null = null
-  let songInfo: HTMLElement | null = null
-  let builtMode = ''
+  const settings = () => app.state().settings
+  /** Settings changes from the sidebar. The steps that show them are built again. */
+  function set(patch: Parameters<App['setSettings']>[0]) {
+    app.setSettings(patch)
+    if (patch.pool)
+      buildClips()
+    if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill)
+      keepFolds(stepStyle, buildStyle)
+    if (patch.beats !== undefined || patch.skip !== undefined)
+      buildSource()
+  }
 
-  function poolCount(): string {
+  /** Build a part again, keeping which of its folds are open. */
+  function keepFolds(el: HTMLElement, build: () => void) {
+    const open = [...el.querySelectorAll('details')].map(d => d.open)
+    build()
+    el.querySelectorAll('details').forEach((d, i) => (d.open = open[i] ?? false))
+  }
+
+  function stepHead(n: number, title: string, done: boolean, extra?: Node): HTMLElement {
+    const badge = h('span', { class: `phpmv-badge${done ? ' phpmv-done' : ''}`, title: done ? 'Done' : 'To do' })
+    badge.innerHTML = done ? ICON.check : String(n)
+    return h('div', { class: 'phpmv-step-head' }, badge, h('h2', {}, title), extra ?? null)
+  }
+
+  // ─── Step 1: the song, or the PMV ────────────────────────────────────────
+  let pickerOpen = false
+  let pickerQuery = ''
+  let sourceKey = ''
+
+  function energyStrip(height: number, drops: number[], duration: number): HTMLCanvasElement {
+    const c = h('canvas', { 'class': 'phpmv-energy', 'height': String(height), 'aria-hidden': 'true' })
+    requestAnimationFrame(() => drawEnergy(c, drops, duration))
+    return c
+  }
+
+  function drawEnergy(c: HTMLCanvasElement, drops: number[], duration: number) {
+    const a = app.state().analysis
+    const w = Math.max(1, Math.min(16000, Math.round(c.clientWidth || 300)))
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const hh = c.clientHeight || Number(c.getAttribute('height')) || 30
+    c.width = Math.round(w * dpr)
+    c.height = Math.round(hh * dpr)
+    const g = c.getContext('2d')
+    if (!g || !a)
+      return
+    const cs = getComputedStyle(document.documentElement)
+    const accent = cs.getPropertyValue('--accent').trim() || '#e0559a'
+    const text = cs.getPropertyValue('--text').trim() || '#eee'
+    g.scale(dpr, dpr)
+    const bins = energyBins(a, Math.max(1, Math.round(w / 3)))
+    const bw = w / bins.length
+    g.fillStyle = accent
+    g.globalAlpha = 0.55
+    bins.forEach((x, i) => {
+      const bh = Math.max(x > 0 ? 2 : 0, x * (hh - 2))
+      g.fillRect(i * bw, hh - bh, Math.max(1, bw - 1), bh)
+    })
+    g.globalAlpha = 0.9
+    g.fillStyle = text
+    for (const t of drops) {
+      const x = (t / (duration || a.duration)) * w
+      g.fillRect(Math.round(x), 0, 2, hh)
+    }
+  }
+
+  function buildSource() {
     const st = app.state()
     const s = st.settings
-    const bad = app.unplayable()
-    const exclude = new Set(bad)
-    if (s.mode === 'revideo' && st.pmv)
-      exclude.add(st.pmv)
-    // The shape is checked when planning: sizes may need reading from the files.
-    const n = filterPool(lib, { ...s.pool, shape: 'any' }, exclude).length
-    const shape = s.pool.shape === 'any' ? '' : ` (${s.pool.shape} only: checked when planning)`
-    return `${n} scripted video${n === 1 ? '' : 's'} match${shape}${bad.size ? ` · ${bad.size} that won’t play here left out` : ''}`
-  }
-
-  /** Build the setup again, keeping its scroll and which folds are open. */
-  function rebuild() {
-    const open = [...setup.querySelectorAll('details')].map(d => d.open)
-    const top = setup.scrollTop
-    buildSetup()
-    setup.querySelectorAll('details').forEach((d, i) => (d.open = open[i] ?? false))
-    setup.scrollTop = top
-  }
-
-  function buildSetup() {
-    const st = app.state()
-    const s = st.settings
-    builtMode = s.mode
-    setup.replaceChildren()
-    const set = (patch: Parameters<App['setSettings']>[0]) => {
-      app.setSettings(patch)
-      if (countLine)
-        countLine.textContent = poolCount()
-      // The pace and transition pickers show Custom (or a preset) as the values change.
-      if (patch.rules || patch.pace || patch.fx)
-        rebuild()
-    }
-
-    function skipField() {
-      const val = h('span', { class: 'phpmv-num phpmv-val' }, `${Math.round(s.skip * 100)}%`)
-      const range = h('input', { 'type': 'range', 'min': '0', 'max': '60', 'step': '5', 'value': String(Math.round(s.skip * 100)), 'class': 'phpmv-range', 'aria-label': 'Skip strokes shorter than', 'oninput': () => {
-        val.textContent = `${range.value}%`
-      }, 'onchange': () => set({ skip: Number(range.value) / 100 }) })
-      return field('Skip strokes shorter than', h('div', { class: 'phpmv-row' }, range, val), 'A stroke that travels less than this much of the range isn’t a beat: a small flick or bounce becomes part of the stroke around it. 0% counts every stroke.')
-    }
-
-    // Source
+    const a = st.analysis
+    const facts = a ? songFacts(a) : null
+    sourceKey = `${s.mode}|${st.song?.name}|${st.songLoaded}|${st.pmv}|${a ? a.duration : 0}|${st.beatsFrom}|${pickerOpen}`
+    stepSource.replaceChildren()
+    const factLine = facts
+      ? `${clock(facts.duration)} · ${Math.round(facts.bpm)} bpm · beats ${facts.clarity}${facts.breakdowns.length ? ` · ${facts.breakdowns.length} breakdown${facts.breakdowns.length === 1 ? '' : 's'}` : ''}${facts.drops.length ? ` · ${facts.drops.length} drop${facts.drops.length === 1 ? '' : 's'}` : ''}`
+      : ''
     if (s.mode === 'make') {
-      const input = h('input', { type: 'file', accept: 'audio/*,video/*', class: 'phpmv-file-input', onchange: () => {
+      const done = st.songLoaded && !!a
+      stepSource.append(stepHead(1, 'Song', done))
+      const input = h('input', { 'type': 'file', 'accept': 'audio/*,video/*', 'class': 'phpmv-file-input', 'aria-label': 'Pick a song', 'onchange': () => {
         const f = input.files?.[0]
         if (f)
           void app.pickSong(f)
         input.value = ''
       } })
-      songInfo = h('div', { class: 'phpmv-muted' })
-      setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'Song'), h('label', { class: 'phpmv-btn phpmv-file' }, input, 'Pick a song…'), songInfo))
-    }
-    else {
-      const picked = h('div', { class: 'phpmv-picked' })
-      const list = h('div', { class: 'phpmv-picks' })
-      const search = h('input', { type: 'search', class: 'phpmv-input', placeholder: 'Search your scripted videos', oninput: () => fill() })
-      const fill = () => {
-        const q = search.value.trim().toLowerCase()
-        const all = lib.filter(v => v.hasScript && (!q || v.title.toLowerCase().includes(q) || v.tags.some(t => t.includes(q))))
-        all.sort((a, b) => Number(looksLikePmv(b)) - Number(looksLikePmv(a)) || a.title.localeCompare(b.title))
-        list.replaceChildren(...all.slice(0, 60).map(v => h('button', { class: `phpmv-pick${v.id === app.state().pmv ? ' phpmv-cur' : ''}`, title: v.path, onclick: () => {
-          void app.pickPmv(v.id)
-          fill()
-        } }, h('span', { class: 'phpmv-pick-title' }, v.title), h('span', { class: 'phpmv-muted phpmv-num' }, clock(v.durationS ?? 0)))))
-        if (!all.length)
-          list.append(h('div', { class: 'phpmv-muted phpmv-pad' }, lib.length ? 'Nothing matches.' : 'The library is empty.'))
-        const cur = lib.find(v => v.id === app.state().pmv)
-        picked.textContent = cur ? cur.title : 'No PMV picked yet.'
+      if (!st.song) {
+        stepSource.append(h('label', { class: 'phpmv-drop' }, input, h('strong', {}, 'Pick a song…'), h('span', { class: 'phpmv-muted' }, 'An audio file, or a video to take its sound from.')))
       }
-      fill()
-      songInfo = h('div', { class: 'phpmv-muted' })
-      setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'PMV to re-video'), picked, search, list, songInfo, field('Cut on the beats of', select(s.beats, [['auto', 'Its soundtrack if clear, else its script'], ['audio', 'Its soundtrack'], ['script', 'Its script']], v => set({ beats: v as BeatSource }))), skipField()))
+      else {
+        const card = h('div', { class: 'phpmv-song' },
+          h('div', { class: 'phpmv-song-name', title: st.song.name }, st.song.name),
+          h('div', { class: 'phpmv-muted phpmv-num' }, !st.songLoaded ? 'Pick this song again to play the project.' : factLine || 'Finding the beats…'))
+        if (a && st.songLoaded)
+          card.append(energyStrip(32, facts!.drops, a.duration))
+        card.append(h('div', { class: 'phpmv-row' },
+          h('label', { class: 'phpmv-btn phpmv-file' }, input, st.songLoaded ? 'Change…' : 'Pick it…'),
+          h('button', { type: 'button', class: 'phpmv-btn', onclick: () => app.removeSong() }, 'Remove')))
+        stepSource.append(card)
+      }
+      return
     }
 
-    // Pool
+    // Re-video: the PMV, picked from a searchable list with thumbnails.
+    const cur = lib.find(v => v.id === st.pmv)
+    stepSource.append(stepHead(1, 'PMV to re-video', !!cur && !!a))
+    if (cur && !pickerOpen) {
+      const th = h('div', { class: 'phpmv-thumb' })
+      thumbBg(th, cur.id)
+      stepSource.append(h('div', { class: 'phpmv-song' },
+        h('div', { class: 'phpmv-pmv' }, th, h('div', { class: 'phpmv-grow' },
+          h('div', { class: 'phpmv-song-name', title: cur.title }, cur.title),
+          h('div', { class: 'phpmv-muted phpmv-num' }, factLine || `${clock(cur.durationS ?? 0)} · beats found when you make it`))),
+        a ? energyStrip(32, facts!.drops, a.duration) : null,
+        h('div', { class: 'phpmv-row' }, h('button', { type: 'button', class: 'phpmv-btn', onclick: () => {
+          pickerOpen = true
+          buildSource()
+        } }, 'Change…'))))
+    }
+    else {
+      const list = h('div', { class: 'phpmv-picks' })
+      const fill = () => {
+        const q = pickerQuery.trim().toLowerCase()
+        const all = lib.filter(v => v.hasScript && (!q || v.title.toLowerCase().includes(q) || v.tags.some(t => t.includes(q))))
+        all.sort((x, y) => Number(looksLikePmv(y)) - Number(looksLikePmv(x)) || x.title.localeCompare(y.title))
+        list.replaceChildren(...all.slice(0, 40).map((v) => {
+          const th = h('div', { class: 'phpmv-thumb phpmv-thumb-sm' })
+          thumbBg(th, v.id)
+          return h('button', { type: 'button', class: `phpmv-pick${v.id === st.pmv ? ' phpmv-cur' : ''}`, title: v.path, onclick: () => {
+            pickerOpen = false
+            void app.pickPmv(v.id)
+          } }, th, h('span', { class: 'phpmv-pick-title' }, v.title), looksLikePmv(v) ? h('span', { class: 'phpmv-tag' }, 'PMV') : null, h('span', { class: 'phpmv-muted phpmv-num' }, clock(v.durationS ?? 0)))
+        }))
+        if (!all.length)
+          list.append(h('div', { class: 'phpmv-muted phpmv-pad' }, lib.length ? 'Nothing matches.' : 'No scripted videos in the library yet.'))
+      }
+      const search = h('input', { 'type': 'search', 'class': 'phpmv-input', 'placeholder': 'Search your scripted videos', 'value': pickerQuery, 'aria-label': 'Search', 'oninput': () => {
+        pickerQuery = search.value
+        fill()
+      } })
+      fill()
+      stepSource.append(search, list)
+      if (cur)
+        stepSource.append(h('button', { type: 'button', class: 'phpmv-link', onclick: () => {
+          pickerOpen = false
+          buildSource()
+        } }, 'Keep the one picked'))
+    }
+    const skipVal = h('span', { class: 'phpmv-num phpmv-val' }, `${Math.round(s.skip * 100)}%`)
+    const skip = h('input', { 'type': 'range', 'min': '0', 'max': '60', 'step': '5', 'value': String(Math.round(s.skip * 100)), 'class': 'phpmv-range', 'aria-label': 'Skip strokes shorter than', 'oninput': () => {
+      skipVal.textContent = `${skip.value}%`
+    }, 'onchange': () => set({ skip: Number(skip.value) / 100 }) })
+    stepSource.append(h('details', { class: 'phpmv-more' }, h('summary', {}, 'Reading its beats'),
+      field('Cut on the beats of', select(s.beats, [['auto', 'Its soundtrack if clear, else its script'], ['audio', 'Its soundtrack'], ['script', 'Its script']], v => set({ beats: v as BeatSource }))),
+      field('Skip strokes shorter than', h('div', { class: 'phpmv-row' }, skip, skipVal), 'A stroke that travels less than this much of the range isn’t a beat: a small flick or bounce becomes part of the stroke around it. 0% counts every stroke.')))
+  }
+
+  // ─── Step 2: the clips ───────────────────────────────────────────────────
+  function poolList(): LibraryVideo[] {
+    const st = app.state()
+    const exclude = new Set(app.unplayable())
+    if (st.settings.mode === 'revideo' && st.pmv)
+      exclude.add(st.pmv)
+    // The shape is checked when making it: sizes may need reading from the files.
+    return filterPool(lib, { ...st.settings.pool, shape: 'any' }, exclude)
+  }
+
+  function buildClips() {
+    const pool = settings().pool
+    const list = poolList()
+    stepClips.replaceChildren(stepHead(2, 'Clips', list.length > 0))
+    const setPool = (patch: Partial<typeof pool>) => set({ pool: { ...settings().pool, ...patch } })
+
+    // Tags as chips, with the library's tags to pick from.
     const tagCount = new Map<string, number>()
     for (const v of lib) {
       if (v.hasScript)
         v.tags.forEach(t => tagCount.set(t, (tagCount.get(t) ?? 0) + 1))
     }
-    const tagList = h('datalist', { id: 'phpmv-tags' }, ...[...tagCount].sort((a, b) => b[1] - a[1]).slice(0, 300).map(([t]) => h('option', { value: t })))
-    const tags = h('input', { 'class': 'phpmv-input', 'list': 'phpmv-tags', 'placeholder': 'Any tags (comma separated)', 'value': s.pool.tags.join(', '), 'onchange': () => set({ pool: { ...app.state().settings.pool, tags: parseTags(tags.value) } }), 'aria-label': 'Tags' })
-    const playlists = [...new Set(lib.flatMap(v => v.playlists))].sort((a, b) => a.localeCompare(b))
-    const dirs = folders(lib)
-    countLine = h('div', { class: 'phpmv-muted phpmv-count' }, poolCount())
-    const pool = s.pool
-    setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'Clips'),
-      h('div', { class: 'phpmv-row' }, tags, select(pool.tagMode, [['any', 'any'], ['all', 'all']], v => set({ pool: { ...app.state().settings.pool, tagMode: v as PoolFilter['tagMode'] } }), 'phpmv-narrow')),
-      tagList,
-      field('Playlist', select(pool.playlist, [['', 'Any'], ...playlists.map(p => [p, p] as [string, string])], v => set({ pool: { ...app.state().settings.pool, playlist: v } }))),
-      field('Folder', select(pool.folder, [['', 'Anywhere'], ...dirs.map(d => [d, d] as [string, string])], v => set({ pool: { ...app.state().settings.pool, folder: v } }))),
-      field('Shape', select(pool.shape, [['any', 'Any'], ['landscape', 'Landscape'], ['portrait', 'Portrait']], v => set({ pool: { ...app.state().settings.pool, shape: v as PoolFilter['shape'] } }))),
-      h('label', { class: 'phpmv-check' }, h('input', { type: 'checkbox', checked: pool.starred, onchange: (e: Event) => set({ pool: { ...app.state().settings.pool, starred: (e.target as HTMLInputElement).checked } }) }), 'Starred only'),
-      countLine,
-    ))
+    const datalist = h('datalist', { id: 'phpmv-tags' }, ...[...tagCount].sort((x, y) => y[1] - x[1]).slice(0, 400).filter(([t]) => !pool.tags.includes(t)).map(([t, n]) => h('option', { value: t }, `${n}`)))
+    const add = (text: string) => {
+      const t = text.trim().toLowerCase().replace(/,$/, '').trim()
+      if (t && !pool.tags.includes(t))
+        setPool({ tags: [...pool.tags, t] })
+    }
+    const input = h('input', { 'class': 'phpmv-chip-input', 'list': 'phpmv-tags', 'placeholder': pool.tags.length ? 'Add a tag' : 'Any tags: type to add', 'aria-label': 'Tags', 'onkeydown': (e: KeyboardEvent) => {
+      if ((e.key === 'Enter' || e.key === ',') && input.value.trim()) {
+        e.preventDefault()
+        add(input.value)
+      }
+      else if (e.key === 'Backspace' && !input.value && pool.tags.length) {
+        setPool({ tags: pool.tags.slice(0, -1) })
+      }
+    }, 'onchange': () => {
+      // Picked from the suggestions.
+      if (input.value.trim() && tagCount.has(input.value.trim().toLowerCase()))
+        add(input.value)
+    } })
+    const chips = h('div', { class: 'phpmv-chips', onclick: () => input.focus() }, ...pool.tags.map((t) => {
+      const x = h('button', { 'type': 'button', 'class': 'phpmv-chip-x', 'aria-label': `Remove ${t}`, 'onclick': () => setPool({ tags: pool.tags.filter(y => y !== t) }) })
+      x.innerHTML = ICON.x
+      return h('span', { class: 'phpmv-chip' }, t, x)
+    }), input, datalist)
+    const playlists = [...new Set(lib.flatMap(v => v.playlists))].sort((x, y) => x.localeCompare(y))
+    stepClips.append(
+      h('div', { class: 'phpmv-tagrow' }, chips, segmented(pool.tagMode, [{ value: 'any', label: 'Any', title: 'A clip needs any of the tags' }, { value: 'all', label: 'All', title: 'A clip needs all of the tags' }], v => setPool({ tagMode: v }), 'Tags to match')),
+      h('div', { class: 'phpmv-grid2' },
+        field('Playlist', select(pool.playlist, [['', 'Any'], ...playlists.map(p => [p, p] as [string, string])], v => setPool({ playlist: v }))),
+        field('Folder', select(pool.folder, [['', 'Anywhere'], ...folders(lib).map(d => [d, d] as [string, string])], v => setPool({ folder: v }))),
+        field('Shape', select(pool.shape, [['any', 'Any'], ['landscape', 'Landscape'], ['portrait', 'Portrait']], v => setPool({ shape: v as typeof pool.shape }))),
+        h('div', { class: 'phpmv-field phpmv-field-check' }, check(pool.starred, 'Starred only', v => setPool({ starred: v })))))
 
-    // Cuts, device, picture
+    // The pool: how many, a few of them, and a word if it's too small.
+    const strip = h('div', { class: 'phpmv-pool-strip' })
+    const step = Math.max(1, Math.floor(list.length / 8))
+    for (let i = 0; i < list.length && strip.childElementCount < 8; i += step) {
+      const th = h('div', { class: 'phpmv-thumb phpmv-thumb-xs', title: list[i].title, style: `--hue:${clipHue(list[i].id)}` })
+      thumbBg(th, list[i].id)
+      strip.append(th)
+    }
+    const bad = app.unplayable().size
+    const duration = app.state().analysis?.duration ?? 0
+    const advice = poolAdvice(list.length, duration)
+    stepClips.append(h('div', { class: 'phpmv-pool' },
+      h('div', { class: 'phpmv-pool-count' }, h('strong', { class: 'phpmv-num' }, String(list.length)), ` scripted video${list.length === 1 ? '' : 's'}`,
+        pool.shape !== 'any' ? h('span', { class: 'phpmv-muted' }, ` · ${pool.shape} checked when you make it`) : null,
+        bad ? h('span', { class: 'phpmv-muted' }, ` · ${bad} that won’t play here left out`) : null),
+      list.length ? strip : null,
+      advice ? h('div', { class: `phpmv-advice phpmv-${advice.level}` }, advice.text) : null))
+  }
+
+  // ─── Step 3: the style ───────────────────────────────────────────────────
+  /** The preset the rules were last reset to, for "Reset to preset". */
+  let basePreset: PresetId = settings().pace === 'custom' ? 'normal' : settings().pace as PresetId
+
+  function buildStyle() {
+    const s = settings()
     const r = s.rules
-    const setRules = (patch: Partial<Rules>) => set({ rules: { ...app.state().settings.rules, ...patch } })
+    if (s.pace !== 'custom')
+      basePreset = s.pace as PresetId
+    stepStyle.replaceChildren(stepHead(3, 'Style', true))
+
+    // Pace as cards.
+    const cards = h('div', { 'class': 'phpmv-paces', 'role': 'radiogroup', 'aria-label': 'Pace' }, ...PACE_CARDS.filter(c => c.id !== 'custom' || s.pace === 'custom').map(c =>
+      h('button', { 'type': 'button', 'role': 'radio', 'aria-checked': String(s.pace === c.id), 'class': `phpmv-pace${s.pace === c.id ? ' phpmv-on' : ''}`, 'onclick': () => {
+        if (c.id !== 'custom')
+          set({ pace: c.id })
+      } }, h('strong', {}, c.name), h('span', {}, c.desc))))
+
+    const setRules = (patch: Partial<Rules>) => set({ rules: { ...settings().rules, ...patch } })
     const opts = (list: number[], unit: (n: number) => string): [string, string][] => list.map(n => [String(n), unit(n)])
     const beatsLabel = (n: number) => (n % 4 === 0 ? `${n / 4} bar${n === 4 ? '' : 's'}` : `${n} beat${n === 1 ? '' : 's'}`)
     const LENGTHS = [1, 2, 4, 8, 16, 32]
-    const lengthSelect = (key: 'calmBeats' | 'midBeats' | 'intenseBeats' | 'minBeats' | 'maxBeats') =>
-      select(String(r[key]), opts(LENGTHS.includes(r[key]) ? LENGTHS : [...LENGTHS, r[key]].sort((x, y) => x - y), beatsLabel), v => setRules({ [key]: Number(v) }))
-    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge', max: number, label: (n: number) => string) => {
+    const lengthSelect = (key: 'calmBeats' | 'midBeats' | 'intenseBeats' | 'minBeats' | 'maxBeats', label: string) =>
+      select(String(r[key]), opts(LENGTHS.includes(r[key]) ? LENGTHS : [...LENGTHS, r[key]].sort((x, y) => x - y), beatsLabel), v => setRules({ [key]: Number(v) }), label)
+    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge', max: number, label: (n: number) => string, aria: string) => {
       const val = h('span', { class: 'phpmv-num phpmv-val' }, label(Math.round(r[key] * 100)))
-      const range = h('input', { type: 'range', min: '0', max: String(max), step: '1', value: String(Math.round(r[key] * 100)), class: 'phpmv-range', oninput: () => {
+      const range = h('input', { 'type': 'range', 'min': '0', 'max': String(max), 'step': '1', 'value': String(Math.round(r[key] * 100)), 'class': 'phpmv-range', 'aria-label': aria, 'oninput': () => {
         val.textContent = label(Number(range.value))
-      }, onchange: () => setRules({ [key]: Number(range.value) / 100 }) })
+      }, 'onchange': () => setRules({ [key]: Number(range.value) / 100 }) })
       return h('div', { class: 'phpmv-row' }, range, val)
     }
-    const check = (on: boolean, label: string, onchange: (v: boolean) => void) =>
-      h('label', { class: 'phpmv-check' }, h('input', { type: 'checkbox', checked: on, onchange: (e: Event) => onchange((e.target as HTMLInputElement).checked) }), label)
     const minCut = h('input', { 'type': 'number', 'class': 'phpmv-input', 'min': '0.25', 'max': '4', 'step': '0.05', 'value': String(r.minCutS), 'aria-label': 'Never shorter than, seconds', 'onchange': () => setRules({ minCutS: Number(minCut.value) || 0.25 }) })
-
-    const paceNames = Object.entries(PRESET_NAMES).filter(([id]) => id !== 'custom' || s.pace === 'custom') as [string, string][]
-    const advanced = h('details', { class: 'phpmv-more' }, h('summary', {}, 'Cut rules'),
-      h('p', { class: 'phpmv-hint' }, 'Changing any of these makes the pace Custom.'),
+    const resetRules = h('button', { type: 'button', class: 'phpmv-btn phpmv-small', disabled: s.pace !== 'custom', onclick: () => set({ pace: basePreset }) }, `Reset to ${PACE_CARDS.find(c => c.id === basePreset)?.name ?? 'preset'}`)
+    const advanced = h('details', { class: 'phpmv-more' }, h('summary', {}, 'Advanced: cut rules'),
+      h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-hint' }, 'Changing any of these makes the pace Custom.'), resetRules),
       h('div', { class: 'phpmv-grid3' },
-        field('Calm', lengthSelect('calmBeats')),
-        field('In between', lengthSelect('midBeats')),
-        field('Intense', lengthSelect('intenseBeats'))),
+        field('Calm', lengthSelect('calmBeats', 'Cut length when calm')),
+        field('In between', lengthSelect('midBeats', 'Cut length in between')),
+        field('Intense', lengthSelect('intenseBeats', 'Cut length when intense'))),
       h('p', { class: 'phpmv-hint' }, 'How long a cut lasts where the music is calm, in between and intense (loudness and punch, against the rest of the song).'),
-      field('Calm below', percent('calmBelow', 100, n => `${n}%`)),
-      field('Intense from', percent('intenseFrom', 100, n => `${n}%`), 'Lower both to let loudness shorten the cuts sooner.'),
       h('div', { class: 'phpmv-grid2' },
-        field('Shortest cut', lengthSelect('minBeats')),
-        field('Longest cut', lengthSelect('maxBeats'))),
-      field('Never shorter than (seconds)', minCut, 'A fast song gets longer cuts rather than ones too quick to see. At least 0.25 s.'),
-      field('Cuts start on', select(r.snap, [['bar', 'Bar lines (keeps to the phrase)'], ['beat', 'Any beat']], v => setRules({ snap: v as Rules['snap'] }))),
-      check(r.drops, 'Cut on the drop (a sudden jump in loudness)', v => setRules({ drops: v })),
-      field('Where there’s no beat', select(r.gaps, [['hold', 'Hold one shot'], ['cut', 'Keep cutting (in-between length)']], v => setRules({ gaps: v as Rules['gaps'] }))),
-      h('h4', {}, 'Flash cuts'),
-      field('A clip change every beat or two', select(r.flash, [['off', 'Off'], ['intense', 'In intense, steady parts (the kicks of a drop)'], ['always', 'Everywhere the beat is steady']], v => setRules({ flash: v as Rules['flash'] }))),
+        field('Calm below', percent('calmBelow', 100, n => `${n}%`, 'Calm below')),
+        field('Intense from', percent('intenseFrom', 100, n => `${n}%`, 'Intense from'))),
       h('div', { class: 'phpmv-grid3' },
-        field('Every', select(String(r.flashBeats), opts([1, 2, 4], beatsLabel), v => setRules({ flashBeats: Number(v) }))),
-        field('Clips taking turns', select(String(r.decks), opts([2, 3, 4], n => String(n)), v => setRules({ decks: Number(v) }))),
-        field('Each changes clip every', select(String(r.deckBars), opts([1, 2, 4, 8, 16], n => `${n} bar${n === 1 ? '' : 's'}`), v => setRules({ deckBars: Number(v) })))),
+        field('Shortest', lengthSelect('minBeats', 'Shortest cut')),
+        field('Longest', lengthSelect('maxBeats', 'Longest cut')),
+        field('At least (s)', minCut)),
+      field('Cuts start on', segmented(r.snap, [{ value: 'bar', label: 'Bar lines', title: 'Keeps to the phrase' }, { value: 'beat', label: 'Any beat' }], v => setRules({ snap: v }), 'Cuts start on')),
+      field('Where there’s no beat', segmented(r.gaps, [{ value: 'hold', label: 'Hold one shot' }, { value: 'cut', label: 'Keep cutting' }], v => setRules({ gaps: v }), 'Where there’s no beat')),
+      check(r.drops, 'Cut on the drop (a sudden jump in loudness)', v => setRules({ drops: v })),
+      h('h4', {}, 'Flash cuts'),
+      field('A clip change every beat or two', segmented(r.flash, [{ value: 'off', label: 'Off' }, { value: 'intense', label: 'Intense parts', title: 'Intense, steady parts: the kicks of a drop' }, { value: 'always', label: 'Steady beat', title: 'Everywhere the beat is steady' }], v => setRules({ flash: v }), 'Flash cuts')),
+      h('div', { class: 'phpmv-grid3' },
+        field('Every', select(String(r.flashBeats), opts([1, 2, 4], beatsLabel), v => setRules({ flashBeats: Number(v) }), 'Flash cut every')),
+        field('Clips at once', select(String(r.decks), opts([2, 3, 4], n => String(n)), v => setRules({ decks: Number(v) }), 'Clips taking turns')),
+        field('Each changes every', select(String(r.deckBars), opts([1, 2, 4, 8, 16], n => `${n} bar${n === 1 ? '' : 's'}`), v => setRules({ deckBars: Number(v) }), 'Each clip changes every'))),
       h('p', { class: 'phpmv-hint' }, 'A few clips keep playing and take turns on top, each lined up so its strokes land on the beat. 3 or more hide each clip change.'),
       h('h4', {}, 'Clip choice'),
-      field('Speed nudge', percent('nudge', 25, n => `±${n}%`), 'How far a clip may be sped up or slowed down so its strokes land on the beat.'),
+      field('Speed nudge', percent('nudge', 25, n => `±${n}%`, 'Speed nudge'), 'How far a clip may be sped up or slowed down so its strokes land on the beat.'),
       check(r.half, 'Allow half time (a stroke every two beats)', v => setRules({ half: v })),
       check(r.double, 'Allow double time (two strokes a beat, slow songs)', v => setRules({ double: v })),
       field('A video may come back after', select(String(r.repeatAfter), opts([1, 2, 3, 4, 6, 8], n => `${n} cut${n === 1 ? '' : 's'}`), v => setRules({ repeatAfter: Number(v) }))),
     )
-    const deviceOptions: [string, string][] = s.mode === 'make'
-      ? [['auto', 'Strokes to the music (playhound’s music script)'], ['clips', 'Follows the clips’ own scripts']]
-      : [['auto', 'The PMV’s own script'], ['clips', 'Follows the clips’ own scripts']]
-    setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'Cuts'),
-      field('Pace', select(s.pace, paceNames, v => set({ pace: v as Pace }))),
-      advanced,
-      field('Your device', select(s.device, deviceOptions, v => set({ device: v as DeviceSource }))),
-      h('label', { class: 'phpmv-check' }, h('input', { type: 'checkbox', checked: s.fill, onchange: (e: Event) => set({ fill: (e.target as HTMLInputElement).checked }) }), 'Fill the frame (crop the clips)'),
-    ))
 
-    // Transitions
+    const device = segmented(s.device, s.mode === 'make'
+      ? [{ value: 'auto', label: 'The music', title: 'Strokes to the music: playhound’s own music script' }, { value: 'clips', label: 'The clips', title: 'Follows the clips’ own scripts, stitched together' }]
+      : [{ value: 'auto', label: 'The PMV’s script', title: 'The PMV’s own script, as it always played' }, { value: 'clips', label: 'The clips', title: 'Follows the clips’ own scripts, stitched together' }], v => set({ device: v as DeviceSource }), 'Your device follows')
+
+    // Transitions.
     const t = s.fx
-    const setFx = (patch: Partial<Transitions>) => set({ fx: { ...app.state().settings.fx, ...patch } })
-    const setOne = (k: FxKind, patch: Partial<Transitions['fx'][FxKind]>) => setFx({ fx: { ...app.state().settings.fx.fx, [k]: { ...app.state().settings.fx.fx[k], ...patch } } })
     const fxPreset = fxPresetOf(t)
+    const setFx = (patch: Partial<Transitions>) => set({ fx: { ...settings().fx, ...patch } })
+    const setOne = (k: FxKind, patch: Partial<Transitions['fx'][FxKind]>) => setFx({ fx: { ...settings().fx.fx, [k]: { ...settings().fx.fx[k], ...patch } } })
     const fxRows = FX_KINDS.map((k) => {
       const f = t.fx[k]
       const strength = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(f.strength * 100)), 'class': 'phpmv-range', 'aria-label': `${FX_NAMES[k]} strength`, 'onchange': () => setOne(k, { strength: Number(strength.value) / 100 }) })
       const ms = h('input', { 'type': 'number', 'min': '50', 'max': '400', 'step': '10', 'value': String(f.ms), 'class': 'phpmv-input phpmv-ms', 'aria-label': `${FX_NAMES[k]} length, ms`, 'onchange': () => setOne(k, { ms: Number(ms.value) || 150 }) })
-      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v })), strength, ms, h('span', { class: 'phpmv-muted' }, 'ms'))
+      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v })), strength, ms)
     })
-    const fxPresetNames = Object.entries(FX_PRESET_NAMES).filter(([id]) => id !== 'custom' || fxPreset === 'custom') as [string, string][]
-    setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'Transitions'),
-      field('At the cuts', select(fxPreset, fxPresetNames, (v) => {
-        if (v !== 'custom')
-          set({ fx: { ...FX_PRESETS[v as FxPresetId], reduceFlashing: app.state().settings.fx.reduceFlashing } })
-      })),
-      h('details', { class: 'phpmv-more' }, h('summary', {}, 'Effects'),
-        h('p', { class: 'phpmv-hint' }, 'Changing any of these makes them Custom. Strength, and length in ms.'),
-        ...fxRows,
-        field('On which cuts', select(t.when, [['every', 'Every cut'], ['downbeat', 'Cuts on a bar line'], ['drop', 'The first cut after a break (the drop)'], ['chance', 'By chance']], v => setFx({ when: v as Transitions['when'] }))),
-        t.when === 'chance' ? field('Chance', h('input', { type: 'range', min: '0', max: '100', step: '5', value: String(Math.round(t.chance * 100)), class: 'phpmv-range', onchange: (e: Event) => setFx({ chance: Number((e.target as HTMLInputElement).value) / 100 }) })) : null,
-        check(t.mix, 'Mix: one random effect per cut (else all of them together)', v => setFx({ mix: v })),
-        check(t.followMusic, 'Stronger when the music is louder', v => setFx({ followMusic: v })),
-        field('Flash colour', select(t.flashColor, [['white', 'White'], ['accent', 'The theme’s accent']], v => setFx({ flashColor: v as Transitions['flashColor'] }))),
-      ),
-      check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v })),
-      h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'),
-    ))
+    const fxSeg = segmented<FxPresetId | 'custom'>(fxPreset, [
+      { value: 'none', label: 'None' },
+      { value: 'subtle', label: 'Subtle', title: 'A small zoom on bar lines' },
+      { value: 'club', label: 'Club', title: 'Flash, zoom or RGB split on bar lines' },
+      { value: 'hard', label: 'Hard', title: 'Flash, zoom, shake, RGB split, strobe on every cut' },
+      ...(fxPreset === 'custom' ? [{ value: 'custom' as const, label: 'Custom' }] : []),
+    ], (v) => {
+      if (v !== 'custom')
+        set({ fx: { ...FX_PRESETS[v], reduceFlashing: settings().fx.reduceFlashing } })
+    }, 'Transitions')
+    let fxBase: FxPresetId = fxPreset === 'custom' ? 'none' : fxPreset
+    if (fxPreset !== 'custom')
+      fxBase = fxPreset
+    const effects = h('details', { class: 'phpmv-more' }, h('summary', {}, 'Advanced: effects'),
+      h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-hint' }, 'Strength, and length in ms. Changing any makes them Custom.'),
+        h('button', { type: 'button', class: 'phpmv-btn phpmv-small', disabled: fxPreset !== 'custom', onclick: () => set({ fx: { ...FX_PRESETS[lastFx], reduceFlashing: settings().fx.reduceFlashing } }) }, 'Reset')),
+      ...fxRows,
+      field('On which cuts', segmented(t.when, [{ value: 'every', label: 'Every' }, { value: 'downbeat', label: 'Bar lines' }, { value: 'drop', label: 'The drop', title: 'The first cut after a break' }, { value: 'chance', label: 'By chance' }], v => setFx({ when: v }), 'On which cuts')),
+      t.when === 'chance' ? field('Chance', h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(t.chance * 100)), 'class': 'phpmv-range', 'aria-label': 'Chance', 'onchange': (e: Event) => setFx({ chance: Number((e.target as HTMLInputElement).value) / 100 }) })) : null,
+      check(t.mix, 'Mix: one random effect per cut (else all together)', v => setFx({ mix: v })),
+      check(t.followMusic, 'Stronger when the music is louder', v => setFx({ followMusic: v })),
+      field('Flash colour', segmented(t.flashColor, [{ value: 'white', label: 'White' }, { value: 'accent', label: 'Accent' }], v => setFx({ flashColor: v }), 'Flash colour')))
+    if (fxPreset !== 'custom')
+      lastFx = fxBase
 
-    planBtn = h('button', { class: 'phpmv-btn phpmv-primary', onclick: () => void app.plan() }, 'Plan')
-    shuffleBtn = h('button', { class: 'phpmv-btn', title: 'Other clips for the same cuts (locked cuts stay)', onclick: () => void app.reshuffle() }, 'Reshuffle')
-    setup.append(h('div', { class: 'phpmv-row phpmv-actions' }, planBtn, shuffleBtn))
+    stepStyle.append(
+      h('div', { class: 'phpmv-sub' }, 'Pace'), cards, advanced,
+      h('div', { class: 'phpmv-sub' }, 'Your device follows'), device,
+      check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
+      h('div', { class: 'phpmv-sub' }, 'Transitions at the cuts'), fxSeg, effects,
+      check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes and shakes'),
+      h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'))
+  }
+  let lastFx: FxPresetId = 'none'
 
-    // Projects
-    const name = h('input', { 'class': 'phpmv-input', 'placeholder': 'Name', 'value': st.project?.name ?? '', 'aria-label': 'Project name' })
-    const save = h('button', { class: 'phpmv-btn', onclick: async () => {
-      await app.saveProject(name.value)
-      projects = await app.projects()
-      fillProjects()
-    } }, 'Save project')
-    const plist = h('div', { class: 'phpmv-projects' })
-    const fillProjects = () => {
-      plist.replaceChildren(...projects.map(p => h('div', { class: `phpmv-project${app.state().project?.id === p.id ? ' phpmv-cur' : ''}` },
-        h('div', { class: 'phpmv-project-name' }, h('div', {}, p.name), h('div', { class: 'phpmv-muted' }, `${p.settings.mode === 'make' ? p.song?.name ?? 'a song' : 'Re-video'} · ${p.cuts.length} cuts · ${new Date(p.savedAt).toLocaleDateString()}`)),
-        h('button', { class: 'phpmv-link', onclick: () => void app.openProject(p).then(buildSetup) }, 'Open'),
-        h('button', { class: 'phpmv-link phpmv-danger', onclick: async () => {
-          await app.deleteProject(p.id)
-          projects = await app.projects()
-          fillProjects()
-        } }, 'Delete'),
-      )))
-      if (!projects.length)
-        plist.append(h('div', { class: 'phpmv-muted' }, 'Save a plan you like to play it again later.'))
+  // ─── Header: mode, projects, help ────────────────────────────────────────
+  function buildHead() {
+    const s = settings()
+    modeSeg.replaceChildren(segmented(s.mode, [{ value: 'make', label: 'Make', title: 'A PMV from a song and your clips' }, { value: 'revideo', label: 'Re-video', title: 'A PMV’s music and script, with your clips as the picture' }], v => app.setSettings({ mode: v }), 'Mode'))
+  }
+
+  function toggleHelp(force?: boolean) {
+    helpPop.hidden = force === undefined ? !helpPop.hidden : !force
+    if (!helpPop.hidden)
+      projMenu.hidden = true
+  }
+
+  function toggleProjects(force?: boolean) {
+    projMenu.hidden = force === undefined ? !projMenu.hidden : !force
+    if (!projMenu.hidden) {
+      helpPop.hidden = true
+      void app.projects().then((p) => {
+        projects = p
+        buildProjects()
+      })
     }
-    fillProjects()
-    setup.append(h('div', { class: 'phpmv-card' }, h('h3', {}, 'Projects'), h('div', { class: 'phpmv-row' }, name, save), plist))
-    update()
+  }
+
+  let renaming: string | null = null
+  function buildProjects() {
+    const st = app.state()
+    const name = h('input', { 'class': 'phpmv-input', 'placeholder': 'Name', 'value': st.project?.name ?? '', 'aria-label': 'Project name' })
+    const save = async (asNew: boolean) => {
+      await app.saveProject(name.value, asNew)
+      projects = await app.projects()
+      buildProjects()
+    }
+    projMenu.replaceChildren(
+      h('h3', {}, 'Projects'),
+      h('div', { class: 'phpmv-row' }, name,
+        h('button', { type: 'button', class: 'phpmv-btn phpmv-primary', disabled: !st.cuts.length, onclick: () => void save(false) }, st.project ? 'Save' : 'Save as…'),
+        st.project ? h('button', { type: 'button', class: 'phpmv-btn', disabled: !st.cuts.length, onclick: () => void save(true) }, 'Save as new') : null),
+      h('div', { class: 'phpmv-projects' }, ...projects.map((p) => {
+        if (renaming === p.id) {
+          const input = h('input', { 'class': 'phpmv-input', 'value': p.name, 'aria-label': 'New name', 'onkeydown': (e: KeyboardEvent) => {
+            if (e.key === 'Enter')
+              done()
+          } })
+          const done = async () => {
+            await app.renameProject(p.id, input.value)
+            renaming = null
+            projects = await app.projects()
+            buildProjects()
+            buildHeadProject()
+          }
+          requestAnimationFrame(() => input.select())
+          return h('div', { class: 'phpmv-project' }, input, h('button', { type: 'button', class: 'phpmv-btn phpmv-small', onclick: () => void done() }, 'OK'))
+        }
+        return h('div', { class: `phpmv-project${st.project?.id === p.id ? ' phpmv-cur' : ''}` },
+          h('button', { type: 'button', class: 'phpmv-project-open', title: 'Open', onclick: () => {
+            toggleProjects(false)
+            void app.openProject(p).then(buildAll)
+          } }, h('div', { class: 'phpmv-project-name' }, p.name), h('div', { class: 'phpmv-muted' }, `${p.settings.mode === 'make' ? p.song?.name ?? 'a song' : 'Re-video'} · ${p.shots.length} cuts · ${new Date(p.savedAt).toLocaleDateString()}`)),
+          h('button', { type: 'button', class: 'phpmv-link', onclick: () => {
+            renaming = p.id
+            buildProjects()
+          } }, 'Rename'),
+          h('button', { type: 'button', class: 'phpmv-link phpmv-danger', onclick: async () => {
+            await app.deleteProject(p.id)
+            projects = await app.projects()
+            buildProjects()
+          } }, 'Delete'))
+      })))
+    if (!projects.length)
+      projMenu.append(h('div', { class: 'phpmv-muted' }, 'Save a PMV you like to play it again later.'))
+  }
+
+  function buildHeadProject() {
+    const st = app.state()
+    const dirty = app.dirty()
+    projBtn.replaceChildren()
+    projBtn.innerHTML = ICON.folder
+    projBtn.append(h('span', { class: 'phpmv-proj-name' }, st.project?.name ?? (st.shots.length ? 'Unsaved PMV' : 'Projects')))
+    if (dirty)
+      projBtn.append(h('span', { class: 'phpmv-dirty', title: 'Unsaved changes' }, '●'))
+    projBtn.title = dirty ? 'Projects: this PMV has unsaved changes' : 'Projects'
+  }
+
+  // ─── The picture's guide ─────────────────────────────────────────────────
+  let guideKey = ''
+  function buildGuide() {
+    const st = app.state()
+    const a = st.analysis
+    const hasSource = st.settings.mode === 'make' ? st.songLoaded : !!st.pmv
+    const key = `${st.busy?.text}|${st.cuts.length > 0}|${hasSource}|${!!a}|${poolList().length > 0}|${st.settings.mode}`
+    if (key === guideKey && !st.busy)
+      return
+    guideKey = key
+    guide.hidden = st.cuts.length > 0 && !st.busy
+    if (guide.hidden)
+      return
+    if (st.busy) {
+      const bar = h('div', { class: 'phpmv-progress phpmv-progress-lg' }, h('div', { style: `width:${Math.round((st.busy.progress ?? 0) * 100)}%` }))
+      guide.replaceChildren(h('div', { class: 'phpmv-guide-card' }, h('div', { class: 'phpmv-spinner' }), h('div', { class: 'phpmv-guide-title' }, st.busy.text), st.busy.progress !== null ? bar : null))
+      return
+    }
+    if (a && hasSource) {
+      const f = songFacts(a)
+      const name = st.settings.mode === 'make' ? st.song?.name : lib.find(v => v.id === st.pmv)?.title
+      guide.replaceChildren(h('div', { class: 'phpmv-guide-card' },
+        h('div', { class: 'phpmv-guide-title' }, name ?? 'Ready'),
+        h('div', { class: 'phpmv-facts' },
+          ...[[clock(f.duration), 'long'], [String(Math.round(f.bpm)), 'bpm'], [f.clarity, 'beats'], [String(f.breakdowns.length), f.breakdowns.length === 1 ? 'breakdown' : 'breakdowns'], [String(f.drops.length), f.drops.length === 1 ? 'drop' : 'drops']]
+            .map(([v, l]) => h('div', { class: 'phpmv-fact' }, h('strong', {}, v), h('span', {}, l)))),
+        h('div', { class: 'phpmv-muted' }, 'Pick your clips and a style, then Make PMV.')))
+      return
+    }
+    const item = (n: number, text: string, done: boolean) => {
+      const b = h('span', { class: `phpmv-badge${done ? ' phpmv-done' : ''}` })
+      b.innerHTML = done ? ICON.check : String(n)
+      return h('li', {}, b, h('span', {}, text))
+    }
+    guide.replaceChildren(h('div', { class: 'phpmv-guide-card' },
+      h('div', { class: 'phpmv-guide-title' }, st.settings.mode === 'make' ? 'Make a PMV from your scripted clips' : 'Give a PMV new pictures'),
+      h('ol', { class: 'phpmv-guide-steps' },
+        item(1, st.settings.mode === 'make' ? 'Pick a song: its beats and drops are found for you.' : 'Pick a scripted PMV: its music and script stay.', hasSource),
+        item(2, 'Choose the clips: by tags, playlist, folder or stars.', poolList().length > 0),
+        item(3, 'Pick a style, then Make PMV. Each clip is cut so its strokes land on the beat.', false)),
+      h('div', { class: 'phpmv-muted' }, 'Your device follows along through playhound, with all your safety settings.')))
+  }
+
+  // ─── Footer: the primary action ──────────────────────────────────────────
+  function updateFoot() {
+    const st = app.state()
+    const hasSource = st.settings.mode === 'make' ? st.songLoaded : !!st.pmv
+    const pool = poolList().length
+    let reason = ''
+    if (st.busy)
+      reason = st.busy.text
+    else if (!hasSource)
+      reason = st.settings.mode === 'make' ? 'Pick a song first (step 1).' : 'Pick a PMV first (step 1).'
+    else if (!pool)
+      reason = 'No clips match: loosen the filters (step 2).'
+    makeBtn.disabled = !!reason
+    makeBtn.textContent = st.cuts.length ? 'Make again' : 'Make PMV'
+    makeBtn.title = st.cuts.length ? 'Plan again with these settings (locked cuts stay)' : 'Plan the cuts and pick the clips'
+    footHint.textContent = reason || (st.cuts.length ? `${st.cuts.length} cuts. Play it, lock the cuts you like, reshuffle the rest.` : 'Takes a few seconds: the cuts land on the beat, each clip lined up with them.')
+    footHint.classList.toggle('phpmv-reason', !!reason && !st.busy)
+    shuffleBtn.disabled = !!st.busy || !st.cuts.length
+    const p = player.state()
+    footPlay.disabled = !st.cuts.length || p.empty
+    footPlay.innerHTML = `${p.playing ? ICON.pause : ICON.play}<span>${p.playing ? 'Pause' : 'Play'}</span>`
   }
 
   // ─── Timeline ────────────────────────────────────────────────────────────
-  let drawnCuts: readonly Cut[] | null = null
+  let drawnShots: readonly Cut[] | null = null
   let drawnSelected = -2
   let pps = 12
-  const blocks: HTMLElement[] = []
-  const byVideo = new Map<string, HTMLElement[]>()
-  const thumbs = new Map<string, string | null>()
-  const queue: string[] = []
-  let loading = 0
+  let zoom = 1
+  const blocks = new Map<number, HTMLElement>()
   const playhead = h('div', { class: 'phpmv-playhead' })
+  let energyCanvas: HTMLCanvasElement | null = null
 
-  function pumpThumbs() {
-    while (loading < 3 && queue.length) {
-      const id = queue.shift()!
-      if (thumbs.has(id))
-        continue
-      loading++
-      deps.thumbnail(id).catch(() => null).then((url) => {
-        loading--
-        thumbs.set(id, url)
-        for (const el of byVideo.get(id) ?? []) {
-          if (url)
-            el.style.backgroundImage = `url("${url}")`
-        }
-        const st = app.state()
-        if (url && st.cuts[st.selected]?.video === id)
-          drawDetails()
-        pumpThumbs()
-      })
-    }
+  function duration(): number {
+    const st = app.state()
+    return player.state().duration || st.analysis?.duration || (st.cuts.length ? st.cuts[st.cuts.length - 1].end : 0)
   }
 
   function drawTimeline() {
     const st = app.state()
-    // The plan: a block per cut, and in flash parts a row per deck with its runs of one clip.
-    const cuts = st.shots
-    drawnCuts = cuts
-    const decks = st.settings.rules.decks
-    blocks.length = 0
-    byVideo.clear()
-    const duration = player.state().duration || (cuts.length ? cuts[cuts.length - 1].end : 0)
-    pps = Math.max(12, (timeline.clientWidth - 2) / Math.max(1, duration))
-    track.style.width = `${Math.ceil(duration * pps)}px`
+    const shots = st.shots
+    drawnShots = shots
+    blocks.clear()
+    const d = duration()
+    pps = Math.max(8, (timeline.clientWidth - 2) / Math.max(1, d)) * zoom
+    track.style.width = `${Math.ceil(d * pps)}px`
     track.replaceChildren()
-    // A tick every 10 s (30 s for a long song).
-    const every = duration > 300 ? 30 : 10
-    for (let t = 0; t < duration; t += every)
+    // A tick every 10 s (30 s long or zoomed out; 5 s zoomed in).
+    const every = pps > 40 ? 5 : d > 300 && pps < 6 ? 30 : 10
+    for (let t = 0; t < d; t += every)
       track.append(h('div', { class: 'phpmv-tick', style: `left:${t * pps}px` }, clock(t)))
-    cuts.forEach((c, i) => {
-      const hue = clipHue(c.video)
+    const a = st.analysis
+    const facts = a ? songFacts(a) : null
+    if (facts) {
+      for (const b of facts.breakdowns)
+        track.append(h('div', { class: 'phpmv-breakdown', style: `left:${b.start * pps}px;width:${(b.end - b.start) * pps}px`, title: `Breakdown ${clock(b.start)}–${clock(b.end)}` }))
+      for (const t of facts.drops)
+        track.append(h('div', { class: 'phpmv-dropmark', style: `left:${t * pps}px`, title: `Drop at ${clock(t, true)}` }, h('span', {}, 'drop')))
+      energyCanvas = h('canvas', { 'class': 'phpmv-tl-energy', 'height': '28', 'aria-hidden': 'true' })
+      energyCanvas.style.width = `${Math.ceil(d * pps)}px`
+      track.append(energyCanvas)
+      const c = energyCanvas
+      requestAnimationFrame(() => drawEnergy(c, [], d))
+    }
+    const decks = st.settings.rules.decks
+    shots.forEach((c, i) => {
       const b = h('button', {
+        'type': 'button',
         'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined ? ' phpmv-run' : ''}`,
-        'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${hue}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : ''}`,
-        'title': `${c.lane !== undefined ? `Deck ${c.lane + 1}: ` : ''}${app.title(c.video)} · ${clock(c.start, true)}–${clock(c.end, true)}`,
-        'aria-label': `Cut ${i + 1}: ${app.title(c.video)}`,
+        'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : ''}`,
+        'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
         'onclick': () => app.select(i),
         'ondblclick': () => app.playFrom(i),
+        'onmouseenter': (e: MouseEvent) => showTip(c, e),
+        'onmousemove': (e: MouseEvent) => moveTip(e),
+        'onmouseleave': () => (tip.hidden = true),
       })
       if (c.locked)
         b.innerHTML = ICON.lock
-      const url = thumbs.get(c.video)
-      if (url)
-        b.style.backgroundImage = `url("${url}")`
-      else if (!thumbs.has(c.video) && !queue.includes(c.video))
-        queue.push(c.video)
-      const list = byVideo.get(c.video) ?? []
-      list.push(b)
-      byVideo.set(c.video, list)
-      blocks.push(b)
+      thumbBg(b, c.video)
+      blocks.set(i, b)
       track.append(b)
     })
     track.append(playhead)
-    if (!cuts.length)
-      track.append(h('div', { class: 'phpmv-muted phpmv-pad phpmv-empty' }, 'The planned cuts show here: each a clip, coloured by clip. Click one to see it, double-click to play from it.'))
-    pumpThumbs()
+    if (!shots.length)
+      track.append(h('div', { class: 'phpmv-muted phpmv-empty' }, facts ? 'The cuts show here over the song’s energy, drops marked.' : 'The cuts show here once you make a PMV.'))
     drawnSelected = -2
   }
 
-  function drawDetails() {
+  function showTip(c: Cut, e: MouseEvent) {
+    const st = app.state()
+    tip.replaceChildren(
+      h('strong', {}, app.title(c.video)),
+      h('div', {}, `${c.lane !== undefined ? `Deck ${c.lane + 1} · ` : ''}${clock(c.start, true)} · ${lengthWords(c)}`),
+      h('div', {}, `${onBeat(c)} · ${c.rate.toFixed(2)}×${c.locked ? ' · locked' : ''}`),
+      st.settings.mode && h('div', { class: 'phpmv-muted' }, 'Click to inspect, double-click to play'))
+    tip.hidden = false
+    moveTip(e)
+  }
+
+  function moveTip(e: MouseEvent) {
+    const box = tlWrap.getBoundingClientRect()
+    const x = Math.min(box.width - 240, Math.max(0, e.clientX - box.left + 12))
+    tip.style.left = `${x}px`
+    tip.style.top = `${Math.max(0, e.clientY - box.top - 80)}px`
+  }
+
+  // Ctrl + wheel zooms, keeping the time under the pointer where it is.
+  timeline.addEventListener('wheel', (e) => {
+    lastScroll = performance.now()
+    if (!e.ctrlKey || !drawnShots?.length)
+      return
+    e.preventDefault()
+    const rect = timeline.getBoundingClientRect()
+    const at = (timeline.scrollLeft + e.clientX - rect.left) / pps
+    zoom = Math.max(1, Math.min(16, zoom * (e.deltaY < 0 ? 1.25 : 0.8)))
+    drawTimeline()
+    drawInspector()
+    timeline.scrollLeft = at * pps - (e.clientX - rect.left)
+  }, { passive: false })
+
+  function scrollTo(i: number) {
+    const c = app.state().shots[i]
+    if (!c)
+      return
+    const x = c.start * pps
+    if (x < timeline.scrollLeft || x > timeline.scrollLeft + timeline.clientWidth - 60)
+      timeline.scrollLeft = Math.max(0, x - 80)
+  }
+
+  function drawInspector() {
     const st = app.state()
     drawnSelected = st.selected
     blocks.forEach((b, i) => b.classList.toggle('phpmv-sel', i === st.selected))
     const c = st.shots[st.selected]
     if (!c) {
-      const flash = st.shots.some(x => x.lane !== undefined)
-      details.replaceChildren(h('div', { class: 'phpmv-muted' }, st.cuts.length ? `${st.cuts.length} cuts${flash ? ', with flash cuts between clips taking turns (a row each)' : ''}. Click one in the timeline to see it, lock it or swap its clip.` : ''))
+      inspector.replaceChildren()
+      if (st.shots.length)
+        inspector.append(h('div', { class: 'phpmv-muted phpmv-insp-empty' }, 'Click a cut to inspect it, lock it or swap its clip. ← → move between cuts, L locks, R reshuffles, Space plays. ? lists the keys.'))
       return
     }
     const i = st.selected
-    const thumb = h('div', { class: 'phpmv-cut-thumb', style: `--hue:${clipHue(c.video)}` })
-    const url = thumbs.get(c.video)
-    if (url)
-      thumb.style.backgroundImage = `url("${url}")`
-    const beats = Math.round(c.bars * 4)
-    const length = c.bars ? (beats % 4 === 0 ? `${beats / 4} bar${beats === 4 ? '' : 's'}` : `${beats} beat${beats === 1 ? '' : 's'}`) : 'held'
+    const th = h('div', { class: 'phpmv-thumb phpmv-thumb-lg', style: `--hue:${clipHue(c.video)}` })
+    thumbBg(th, c.video)
     const onTop = st.cuts.filter(x => x.shot === i).length
-    const head = c.lane !== undefined
+    const headLine = c.lane !== undefined
       ? `Deck ${c.lane + 1} of ${st.settings.rules.decks} · ${clock(c.start, true)}–${clock(c.end, true)} · on top for ${onTop} cut${onTop === 1 ? '' : 's'}`
-      : `Cut ${i + 1} of ${st.shots.length} · ${clock(c.start, true)}–${clock(c.end, true)} · ${length}`
-    details.replaceChildren(
-      thumb,
-      h('div', { class: 'phpmv-cut-text' },
-        h('div', { class: 'phpmv-muted phpmv-num' }, head),
-        h('div', { class: 'phpmv-cut-title' }, app.title(c.video)),
-        h('div', { class: 'phpmv-muted phpmv-num' }, `from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}`),
-      ),
-      h('div', { class: 'phpmv-cut-actions' },
-        h('button', { class: 'phpmv-btn', onclick: () => app.toggleLock(i) }, c.locked ? 'Unlock' : 'Lock'),
-        h('button', { class: 'phpmv-btn', title: 'Another clip for this cut', onclick: () => void app.another(i) }, 'Another clip'),
-        h('button', { class: 'phpmv-btn', onclick: () => app.playFrom(i) }, 'Play from here'),
-      ),
-    )
+      : `Cut ${i + 1} of ${st.shots.length} · ${clock(c.start, true)}–${clock(c.end, true)} · ${lengthWords(c)}`
+    const lock = h('button', { type: 'button', class: `phpmv-btn${c.locked ? ' phpmv-pressed' : ''}`, title: 'Keep this cut through a reshuffle (L)', onclick: () => app.toggleLock(i) })
+    lock.innerHTML = `${ICON.lock}<span>${c.locked ? 'Locked' : 'Lock'}</span>`
+    const open = h('button', { type: 'button', class: 'phpmv-btn', title: 'Play this clip’s video in playhound’s player, from here (stops the PMV)', onclick: () => void app.openSource(c.video, c.from) })
+    open.innerHTML = `${ICON.open}<span>Source</span>`
+    inspector.replaceChildren(
+      iconBtn(ICON.prev, 'The cut before (←)', () => move(-1)),
+      th,
+      h('div', { class: 'phpmv-insp-text' },
+        h('div', { class: 'phpmv-muted phpmv-num' }, headLine),
+        h('div', { class: 'phpmv-insp-title', title: app.title(c.video) }, app.title(c.video)),
+        h('div', { class: 'phpmv-muted phpmv-num' }, `from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}`)),
+      h('div', { class: 'phpmv-insp-actions' },
+        lock,
+        h('button', { type: 'button', class: 'phpmv-btn', title: 'Another clip for this cut', onclick: () => void app.another(i) }, 'Another clip'),
+        h('button', { type: 'button', class: 'phpmv-btn', onclick: () => app.playFrom(i) }, 'Play from here'),
+        open),
+      iconBtn(ICON.next, 'The cut after (→)', () => move(1)))
   }
 
+  function move(dir: 1 | -1) {
+    const st = app.state()
+    const i = neighbourShot(st.shots, st.selected, dir, player.state().time)
+    if (i >= 0) {
+      app.select(i)
+      scrollTo(i)
+      // The focus follows, so its ring is on the cut picked.
+      blocks.get(i)?.focus({ preventScroll: true })
+    }
+  }
+
+  // ─── Keys ────────────────────────────────────────────────────────────────
+  function onKey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement | null
+    const typing = !!t && (t.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
+    const act = keyAction(e, typing)
+    if (!act)
+      return
+    e.preventDefault()
+    e.stopPropagation()
+    const st = app.state()
+    if (act === 'play')
+      void app.play()
+    else if (act === 'reshuffle' && st.cuts.length && !st.busy)
+      void app.reshuffle()
+    else if (act === 'lock' && st.selected >= 0)
+      app.toggleLock(st.selected)
+    else if (act === 'prev' || act === 'next')
+      move(act === 'next' ? 1 : -1)
+    else if (act === 'help')
+      toggleHelp()
+    else if (act === 'mute')
+      app.setMuted(!app.volume().muted)
+    else if (act === 'louder' || act === 'quieter')
+      app.setVolume(app.volume().volume + (act === 'louder' ? 0.05 : -0.05))
+  }
+  root.addEventListener('keydown', onKey)
+  // Clicks outside a popover close it.
+  const onDown = (e: PointerEvent) => {
+    const t = e.target as Node
+    if (!projMenu.hidden && !projMenu.contains(t) && !projBtn.contains(t))
+      projMenu.hidden = true
+    if (!helpPop.hidden && !helpPop.contains(t) && !helpBtn.contains(t))
+      helpPop.hidden = true
+  }
+  document.addEventListener('pointerdown', onDown, true)
+
   // ─── Updates ─────────────────────────────────────────────────────────────
+  let builtMode = ''
+  function buildAll() {
+    builtMode = settings().mode
+    buildHead()
+    buildSource()
+    buildClips()
+    keepFolds(stepStyle, buildStyle)
+    buildHeadProject()
+    buildGuide()
+    update()
+  }
+
+  let lastAnalysis: unknown = null
   function update() {
     const st = app.state()
     if (st.settings.mode !== builtMode) {
-      buildSetup()
+      pickerOpen = false
+      buildAll()
       return
     }
-    modeMake.classList.toggle('phpmv-on', st.settings.mode === 'make')
-    modeRe.classList.toggle('phpmv-on', st.settings.mode === 'revideo')
-    status.textContent = st.busy?.text ?? ''
-    statusBar.hidden = !st.busy || st.busy.progress === null
-    ;(statusBar.firstElementChild as HTMLElement).style.width = `${Math.round((st.busy?.progress ?? 0) * 100)}%`
-    const busy = !!st.busy
-    const hasSource = st.settings.mode === 'make' ? st.songLoaded : !!st.pmv
-    if (planBtn)
-      planBtn.disabled = busy || !hasSource
-    if (shuffleBtn)
-      shuffleBtn.disabled = busy || !hasSource || !st.cuts.length
-    if (songInfo) {
-      const a = st.analysis
-      const beats = a ? `${Math.round(a.bpm)} bpm · ${clock(a.duration)} · beats ${a.confidence >= 0.5 ? 'clear' : a.confidence >= 0.25 ? 'fairly clear' : 'unclear'}${st.settings.mode === 'revideo' && st.beatsFrom ? ` (from its ${st.beatsFrom === 'audio' ? 'soundtrack' : 'script'})` : ''}` : ''
-      if (st.settings.mode === 'make')
-        songInfo.textContent = st.song ? (st.songLoaded ? `${st.song.name}${beats ? ` · ${beats}` : ''}` : `Pick “${st.song.name}” to play this project.`) : 'An audio file, or a video to take the sound from.'
-      else
-        songInfo.textContent = beats
+    status.replaceChildren()
+    if (st.busy) {
+      status.append(h('span', {}, st.busy.text))
+      if (st.busy.progress !== null)
+        status.append(h('div', { class: 'phpmv-progress' }, h('div', { style: `width:${Math.round(st.busy.progress * 100)}%` })))
     }
+    const key = `${st.settings.mode}|${st.song?.name}|${st.songLoaded}|${st.pmv}|${st.analysis ? st.analysis.duration : 0}|${st.beatsFrom}|${pickerOpen}`
+    if (key !== sourceKey)
+      buildSource()
+    if (st.analysis !== lastAnalysis) {
+      lastAnalysis = st.analysis
+      buildClips()
+      drawnShots = null
+    }
+    buildHeadProject()
+    buildGuide()
+    updateFoot()
     const p = player.state()
-    const playable = st.cuts.length > 0 && !p.empty
-    playBtn.disabled = !playable
+    playBtn.disabled = !st.cuts.length || p.empty
     stopBtn.disabled = p.empty
     seek.disabled = p.empty
-    saveScript.disabled = !st.cuts.length || busy
+    saveScript.disabled = !st.cuts.length || !!st.busy
     playBtn.innerHTML = p.playing ? ICON.pause : ICON.play
-    playBtn.title = p.playing ? 'Pause' : 'Play'
+    playBtn.title = p.playing ? 'Pause (Space)' : 'Play (Space)'
+    const v = app.volume()
+    if (document.activeElement !== volume)
+      volume.value = String(Math.round(v.volume * 100))
+    volume.style.setProperty('--fill', `${v.muted ? 0 : Math.round(v.volume * 100)}%`)
+    muteBtn.innerHTML = v.muted || v.volume === 0 ? ICON.muted : ICON.vol
+    muteBtn.title = v.muted ? 'Unmute (M)' : 'Mute (M)'
+    muteBtn.classList.toggle('phpmv-pressed', v.muted)
     follow.textContent = st.following ? 'Device following' : ''
     follow.classList.toggle('phpmv-following', st.following)
-    if (drawnCuts !== st.shots)
+    if (drawnShots !== st.shots)
       drawTimeline()
     if (drawnSelected !== st.selected)
-      drawDetails()
+      drawInspector()
   }
 
   let lastScroll = 0
@@ -543,34 +1014,32 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         timeline.scrollLeft = Math.max(0, x - 80)
     }
   })
-  timeline.addEventListener('wheel', () => (lastScroll = performance.now()), { passive: true })
   timeline.addEventListener('pointerdown', () => (lastScroll = performance.now()))
 
-  const unsubscribe = app.onChange(() => {
-    const st = app.state()
-    // An opened project brings its own settings: rebuild the form for them.
-    if (st.settings.mode !== builtMode)
-      buildSetup()
-    else
-      update()
-  })
+  const unsubscribe = app.onChange(update)
+  // Narrow: the sidebar goes above the picture.
   const ro = new ResizeObserver(() => {
-    if (drawnCuts?.length)
+    root.classList.toggle('phpmv-narrow', root.clientWidth < 1100)
+    if (drawnShots)
       drawTimeline()
+    drawInspector()
   })
-  ro.observe(timeline)
+  ro.observe(root)
 
-  buildSetup()
+  buildAll()
   void loadLists()
+  requestAnimationFrame(() => root.focus({ preventScroll: true }))
 
   return () => {
     cancelAnimationFrame(raf)
     unsubscribe()
     ro.disconnect()
-    if (document.fullscreenElement === screenWrap)
+    root.removeEventListener('keydown', onKey)
+    document.removeEventListener('pointerdown', onDown, true)
+    if (document.fullscreenElement === playerBox)
       void document.exitFullscreen().catch(() => {})
     player.el.remove()
     page.remove()
-    root.classList.remove('phpmv-root')
+    root.classList.remove('phpmv-root', 'phpmv-narrow')
   }
 }

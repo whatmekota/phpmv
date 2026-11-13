@@ -1,0 +1,132 @@
+import type { Cut } from './planner'
+import type { MusicAnalysis } from './types'
+import { beatIntensity } from './cuts'
+
+/**
+ * What the page says about a song and a plan, worked out from the data:
+ * the song's facts (breakdowns, drops), its energy strip, whether the clip
+ * pool is big enough, which key does what, and moving between cuts. Pure.
+ */
+
+export interface SongFacts {
+  bpm: number
+  duration: number
+  clarity: 'clear' | 'fairly clear' | 'unclear'
+  /** Stretches with no beat, or a long quiet one: seconds. */
+  breakdowns: { start: number, end: number }[]
+  /** Where the beat comes back in after a breakdown: seconds. */
+  drops: number[]
+}
+
+/** A quiet stretch this long counts as a breakdown. */
+const QUIET_S = 8
+const QUIET = 0.3
+
+export function songFacts(a: MusicAnalysis): SongFacts {
+  const x = beatIntensity(a)
+  const spans: { start: number, end: number }[] = a.gaps.filter(g => g.end - g.start >= 2).map(g => ({ ...g }))
+  // Long quiet stretches with a beat are breakdowns too.
+  for (let i = 0; i < a.beats.length;) {
+    if (x[i] >= QUIET) {
+      i++
+      continue
+    }
+    let j = i
+    while (j + 1 < a.beats.length && x[j + 1] < QUIET)
+      j++
+    const start = a.beats[i]
+    const end = j + 1 < a.beats.length ? a.beats[j + 1] : a.duration
+    if (end - start >= QUIET_S)
+      spans.push({ start, end })
+    i = j + 1
+  }
+  spans.sort((p, q) => p.start - q.start)
+  const breakdowns: { start: number, end: number }[] = []
+  for (const s of spans) {
+    const last = breakdowns[breakdowns.length - 1]
+    if (last && s.start <= last.end + 0.5)
+      last.end = Math.max(last.end, s.end)
+    else
+      breakdowns.push({ ...s })
+  }
+  // A drop: where the beat comes back in, within 4 s after a breakdown (not one that runs to the end).
+  const drops: number[] = []
+  for (const b of breakdowns) {
+    if (b.end >= a.duration - 1)
+      continue
+    const i = a.beats.findIndex((t, k) => t >= b.end - 0.05 && t <= b.end + 4 && x[k] >= QUIET)
+    if (i >= 0)
+      drops.push(a.beats[i])
+  }
+  return {
+    bpm: a.bpm,
+    duration: a.duration,
+    clarity: a.confidence >= 0.5 ? 'clear' : a.confidence >= 0.25 ? 'fairly clear' : 'unclear',
+    breakdowns,
+    drops,
+  }
+}
+
+/** The song's energy in `n` even bins, 0–1 (the loudest beat in each; 0 with no beat). */
+export function energyBins(a: MusicAnalysis, n: number): number[] {
+  const out = Array.from<number>({ length: Math.max(1, n) }).fill(0)
+  if (!(a.duration > 0))
+    return out
+  const x = beatIntensity(a)
+  const inGap = (t: number) => a.gaps.some(g => t >= g.start && t < g.end)
+  a.beats.forEach((t, i) => {
+    const b = Math.min(out.length - 1, Math.floor((t / a.duration) * out.length))
+    if (!inGap(t))
+      out[b] = Math.max(out[b], x[i])
+  })
+  return out
+}
+
+/** A word on the clip pool for a song this long: null when it's fine. */
+export function poolAdvice(count: number, durationS: number): { level: 'error' | 'warn', text: string } | null {
+  if (count === 0)
+    return { level: 'error', text: 'No scripted videos match these filters.' }
+  if (count < 3)
+    return { level: 'warn', text: `Only ${count} clip${count === 1 ? '' : 's'}: the same ones will keep coming back.` }
+  // About a cut every 3 s at most; a clip shown more than ~4 times feels repetitive.
+  const cuts = durationS > 0 ? durationS / 3 : 0
+  if (cuts && count * 4 < cuts)
+    return { level: 'warn', text: `${count} clips for a ${Math.round(durationS / 60)} min song: clips will repeat. Widen the filters for more variety.` }
+  return null
+}
+
+export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter'
+
+/** What a key does on the page; null when it isn't ours (or the user is typing). Esc is never ours: it's panic. */
+export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }, typing: boolean): KeyAction | null {
+  if (typing || e.ctrlKey || e.metaKey || e.altKey)
+    return null
+  switch (e.key) {
+    case ' ': return 'play'
+    case 'r': case 'R': return 'reshuffle'
+    case 'l': case 'L': return 'lock'
+    case 'ArrowLeft': return 'prev'
+    case 'ArrowRight': return 'next'
+    case '?': return 'help'
+    case 'm': case 'M': return 'mute'
+    case 'ArrowUp': case '+': case '=': return 'louder'
+    case 'ArrowDown': case '-': return 'quieter'
+    default: return null
+  }
+}
+
+/**
+ * The planned cut before or after `selected`, in time order (deck runs that
+ * start together in deck order). With none selected, the one at `t`.
+ */
+export function neighbourShot(shots: readonly Cut[], selected: number, dir: 1 | -1, t = 0): number {
+  if (!shots.length)
+    return -1
+  const order = shots.map((s, i) => i).sort((p, q) => shots[p].start - shots[q].start || (shots[p].lane ?? -1) - (shots[q].lane ?? -1))
+  const at = order.indexOf(selected)
+  if (at < 0) {
+    const k = order.findIndex(i => shots[i].end > t)
+    return order[k < 0 ? order.length - 1 : k]
+  }
+  return order[Math.max(0, Math.min(order.length - 1, at + dir))]
+}

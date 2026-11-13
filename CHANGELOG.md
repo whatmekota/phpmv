@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- **A clearer page**: three steps down the side (1 Song or PMV, 2 Clips, 3 Style), each marked done, and **Make PMV** always at the foot, saying what's missing until it can go. Reshuffle and Play beside it.
+- Until there's a PMV, the picture shows **what to do**, then the song's facts once its beats are found (length, bpm, how clear the beats are, breakdowns and drops), and the progress while it works.
+- **Song**: its name, facts and an energy strip with the drops marked; Change and Remove. **Re-video**: a searchable list of your scripted videos with thumbnails, likely PMVs first.
+- **Clips**: tags as chips with suggestions from your library, Any/All, filters side by side, the pool's count with a few thumbnails, and a warning when it's small for the song.
+- **Style**: the paces as cards with a line each; your device and the transitions as buttons; cut rules and effects under Advanced, with Reset to the preset.
+- **Timeline**: taller, the cuts over the song's energy, breakdowns shaded and drops marked; a tooltip for each cut (clip, length, how well it's on the beat); Ctrl + wheel zooms. The picked cut gets an **inspector**: lock, another clip, play from here, and **Source** (its video in playhound's player, from that moment).
+- **Volume** and mute for the PMV's sound, remembered; in full screen too, which now keeps the controls.
+- **Projects** in the header: save, save as new, open, rename, delete; a dot when the PMV has unsaved changes.
+- **Keys**: Space play/pause, R reshuffle, L lock, ← → the cut before or after, M mute, ↑ ↓ (or + −) volume, ? lists them.
+- Narrower windows: the steps go above the picture.
+- Asks for one more permission, **Play videos**, for Source.
+
 ## 0.2.0
 
 - **Every kick in the drops, long in breakdowns** (a new pace): in intense, steady parts a clip change on every beat, held shots and long cuts where the beat stops, straight back into flash cuts at the drop. Also **Every beat** and **Every 2 beats** (wherever the beat is steady; normal cuts where it's uneven).

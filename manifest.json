@@ -1,7 +1,7 @@
 {
   "id": "phpmv",
   "name": "PMV maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "PMVs from your own scripted library: clips cut on the song's beats, each one stroking at its tempo, with your device following.",
   "icon": "icon.svg",
   "author": "whatmekota",
@@ -10,6 +10,7 @@
   "permissions": [
     "library",
     "external",
+    "playback",
     "stage"
   ],
   "longDescription": "Make PMVs from the videos you already have scripts for.\n\n- **Make**: pick a song and a pool of clips (by tags, playlist, folder, stars, shape). Cuts land on the song's bar lines, shorter where it's louder and on the drop; each cut gets a piece of a clip whose own script strokes at the song's tempo, its speed nudged a little so the strokes land on the beat.\n- **Re-video**: keep a PMV's music and script, replace its picture with your clips, matched to the script's speed at every moment.\n- Your device plays the music's script, the PMV's own, or the clips' own stitched together, through playhound with all your safety settings.\n- Lock the cuts you like, reshuffle the rest, swap a single clip; save projects to play again, and save the script.\n\nPlays inside playhound; nothing is rendered to a file.",

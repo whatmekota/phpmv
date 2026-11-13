@@ -13,20 +13,24 @@ npm install
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-In playhound: **Settings → Plugins → Load from folder…** and pick this folder (it runs `dist/index.js` and reloads when you build again), or drop `phpmv.zip` on that page. It asks for three permissions:
+In playhound: **Settings → Plugins → Load from folder…** and pick this folder (it runs `dist/index.js` and reloads when you build again), or drop `phpmv.zip` on that page. It asks for four permissions:
 
 - **Read your library**: the clips, their scripts and thumbnails, and their pictures for its own player.
 - **Follow a video playing in another app**: playhound plays the device script to phpmv's clock, with your latency, offsets, intensity, edges and panic.
+- **Play videos**: for a cut's Source button, which plays that clip's video in playhound's player.
 - **Show its own page**: where it all happens. It opens from the left nav (**PMV**) or the command palette (**Make a PMV**).
 
 ## Using it
 
 ### Make
 
-1. **Pick a song**: an audio file, or a video to take the sound from. playhound finds its beats (a few seconds a minute of music, kept after).
-2. **Clips**: which scripted videos may appear. Tags (any or all), a playlist, a folder, starred only, landscape or portrait.
-3. **Plan.** The timeline shows the cuts, each a clip's thumbnail with its own colour along the bottom.
-4. **Play.** Your device plays playhound's own script for the music (or the clips' own scripts, see below).
+Three steps down the side, then **Make PMV** at the foot (it says what's missing until it can go):
+
+1. **Song**: an audio file, or a video to take the sound from. playhound finds its beats (a few seconds a minute of music, kept after); the step shows its length, tempo, breakdowns and drops, with an energy strip.
+2. **Clips**: which scripted videos may appear. Tags as chips (any or all), a playlist, a folder, starred only, landscape or portrait. It shows how many match, a few of them, and warns when that's few for the song.
+3. **Style**: the pace, what your device follows, the transitions.
+
+Then **Play**. Your device plays playhound's own script for the music (or the clips' own scripts, see below). Volume and mute are beside the position, and stay as you left them.
 
 ### Re-video
 
@@ -34,7 +38,9 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 
 ### The cuts
 
-- **Click** a cut to see it: which clip, from where, at what speed, how its strokes line up. **Lock** it to keep it, **Another clip** to swap just that one, **Play from here**. Double-click plays from it too.
+- The timeline shows the cuts over the song's energy, breakdowns shaded and drops marked; hover a cut for its clip and how well it's on the beat, Ctrl + wheel to zoom.
+- **Click** a cut to inspect it: which clip, from where, at what speed, how its strokes line up. **Lock** it to keep it, **Another clip** to swap just that one, **Play from here**, or **Source** to watch that clip's video in playhound's player. Double-click plays from it too.
+- **Keys** (with the page focused, not while typing): Space play/pause, R reshuffle, L lock, ← → the cut before or after, M mute, ↑ ↓ volume, ? lists them.
 - **Reshuffle** picks other clips for the same cuts (a new seed); locked cuts stay.
 - **Pace**: Calm (2–4 bars a cut), Normal (1–4, by loudness, the default), Frantic (half a bar to 2), **Every kick in the drops** (flash cuts in intense steady parts, long cuts and held shots in breakdowns), **Every beat** or **Every 2 beats** (wherever the beat is steady).
 - **Cut rules** (under Pace) set every part of that by hand: lengths when calm, in between and intense, where those start, shortest and longest cut, bar lines or any beat, the drop, breaks, flash cuts, speed nudge (±15% by default), half and double time, how soon a video comes back. Changing any makes the pace Custom.
@@ -44,9 +50,9 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 - **Your device**: the music's script (Make) or the PMV's own (Re-video); or **Follows the clips**, the clips' own scripts stitched together, so the device does what the picture does.
 - **Fill the frame** crops the clips to the picture; off, they show whole.
 
-**Save project** keeps the cut list with what made it, to play again (a Make project asks for its song file again). **Save funscript** saves the device script.
+**Projects** (in the header) keep a PMV with what made it, to play again (a Make project asks for its song file again): save, save as new, open, rename, delete; a dot marks unsaved changes. **Save funscript** saves the device script.
 
-Double-click the picture (or the button) for full screen. **Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV, and leaves full screen.
+Double-click the picture (or the button) for full screen, controls included. **Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV, and leaves full screen.
 
 ## How it decides
 
@@ -77,7 +83,7 @@ npm run typecheck
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
+The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, pool advice, keys), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
 
 ## License
 
