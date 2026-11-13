@@ -95,7 +95,7 @@ export function poolAdvice(count: number, durationS: number): { level: 'error' |
   return null
 }
 
-export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter'
+export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter' | 'like' | 'ban'
 
 /** What a key does on the page; null when it isn't ours (or the user is typing). Esc is never ours: it's panic. */
 export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }, typing: boolean): KeyAction | null {
@@ -109,6 +109,8 @@ export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean
     case 'ArrowRight': return 'next'
     case '?': return 'help'
     case 'm': case 'M': return 'mute'
+    case 'u': case 'U': return 'like'
+    case 'd': case 'D': return 'ban'
     case 'ArrowUp': case '+': case '=': return 'louder'
     case 'ArrowDown': case '-': return 'quieter'
     default: return null

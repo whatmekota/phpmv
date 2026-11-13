@@ -1,3 +1,4 @@
+import type { Knot } from './ramps'
 import type { Rules } from './rules'
 import type { MusicAnalysis } from './types'
 import { beatsFor, PRESETS } from './rules'
@@ -44,6 +45,15 @@ export interface Slot {
   flash?: boolean
   /** For a deck's run of one clip in flash cuts: which deck. */
   lane?: number
+  /** How hard its clip should go, 0-1 (taste.intensityTargets). */
+  want?: number
+  /** A speed ramp over it (ramps.ts). */
+  ramp?: Knot[]
+  /** A build-up: its clip's speed nudge leans to this (1.075 = 7.5% fast), so it plays a little faster, strokes still on the beat. */
+  lean?: number
+  /** Split screen: this panel of `panels`, side by side; its clip should be portrait. */
+  panel?: number
+  panels?: number
 }
 
 export const MAX_CUT_S = 9
@@ -219,6 +229,39 @@ function held(a: MusicAnalysis, intensity: number[], start: number, end: number)
     const s = start + ((end - start) * p) / parts
     const e = start + ((end - start) * (p + 1)) / parts
     out.push(slotOf(a, intensity, s, e, 0, true))
+  }
+  return out
+}
+
+/**
+ * How many portrait clips side by side, for the rule and the pool: auto
+ * when the pool is mostly portrait (3 with enough of them, else 2), 2 or 3
+ * when asked and there are that many; 0 for none.
+ */
+export function panelsFor(rule: Rules['split'], portrait: number, pool: number): number {
+  if (rule === 'off' || portrait < 2)
+    return 0
+  if (rule === 'auto')
+    return portrait / Math.max(1, pool) >= 0.4 ? (portrait >= 3 ? 3 : 2) : 0
+  const want = rule === '3' ? 3 : 2
+  return portrait >= want ? want : 2
+}
+
+/**
+ * Split screen: each cut outside the flash parts (only the intense ones,
+ * if asked) becomes `panels` slots side by side, panel 0 to panels - 1.
+ */
+export function splitSlots(display: readonly Slot[], panels: number, onlyIntense: boolean, intenseFrom: number): Slot[] {
+  if (panels < 2)
+    return [...display]
+  const out: Slot[] = []
+  for (const s of display) {
+    if (s.flash || (onlyIntense && (s.inGap || s.energy < intenseFrom))) {
+      out.push(s)
+      continue
+    }
+    for (let k = 0; k < panels; k++)
+      out.push({ ...s, panel: k, panels })
   }
   return out
 }

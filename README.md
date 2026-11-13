@@ -50,6 +50,11 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 - **Your device**: the music's script (Make) or the PMV's own (Re-video); or **Follows the clips**, the clips' own scripts stitched together, so the device does what the picture does.
 - **Fill the frame** crops the clips to the picture; off, they show whole.
 
+- **Captions**: click the caption row of the timeline to add one on the nearest beat, or **+ Caption**, **Captions on every drop**, or Caption here on a cut. Pick a caption to change its words, look, place, length and entrance.
+- **More like this** (U) and **Never this bit** (D) on a cut teach phpmv your taste for later plans: liked videos and pieces come up more, banned pieces never again. They're kept across projects (by the video's fingerprint, so renaming doesn't lose them) and listed under Advanced.
+
+Under **Advanced: cut rules** there's also how much a clip's own intensity should follow the music's, **match cuts** (the next clip's stroke picking up where the last left off), **speed ramps** (half speed into each drop, a little faster through the build-up), and **split screen** for portrait clips (2 or 3 side by side).
+
 **Projects** (in the header) keep a PMV with what made it, to play again (a Make project asks for its song file again): save, save as new, open, rename, delete; a dot marks unsaved changes. **Save funscript** saves the device script.
 
 Double-click the picture (or the button) for full screen, controls included. **Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV, and leaves full screen.
@@ -63,6 +68,10 @@ Double-click the picture (or the button) for full screen, controls included. **E
 **Choppy scripts.** A PMV's script that strokes big on the kick with a small flick between reads as one beat per big stroke (a bottom clearly shallower than both neighbours is an off-beat). The bar count restarts only after a pause, or a short one where the tempo clearly changes.
 
 **Flash cuts.** Each clip taking turns plays a run of a few bars, fitted over the whole run like any cut, so whichever is on top shows a stroke bottoming out on the beat. The runs change at staggered times and at tempo changes; a clip is shown again only after a moment hidden if it changed. Flash cuts happen only where the beat is steady, since one clip at one speed can't follow an uneven one.
+
+**Taste.** Besides the beat, a clip piece is weighed for its own intensity (how fast and deep its strokes go, against the pool) against the music's at that cut (calm in breakdowns, hardest on the drops, rising through the build-up), for how it joins the cut before (stroke at the same place, moving the same way, a similar colour), and for your likes and bans. Taste only chooses among pieces that land on the beat about as well as the best one, so the fit stays as tight.
+
+**Speed ramps.** Into a drop the picture goes half speed for a beat or two: a clip stroking on every beat then strokes on every other one, still on the beat, and snaps back on the kick. Through the build-up the clips lean to the fast end of the speed nudge rather than being sped up by a ramp, so their strokes stay on the beat there too.
 
 **Variety.** Never the same video twice in a row; a video shown in the last few cuts, or more than its share, costs a little more; a piece of a video is never shown twice unless nothing else fits (a small pool). Close calls are decided by the seed, which is what Reshuffle changes.
 
@@ -83,7 +92,7 @@ npm run typecheck
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, pool advice, keys), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
+The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
 
 ## License
 

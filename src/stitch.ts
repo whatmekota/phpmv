@@ -1,4 +1,6 @@
 import type { Cut } from './planner'
+import { sourceSpan } from './planner'
+import { unwarp } from './ramps'
 import type { Action } from './strokes'
 import { positionAt } from './strokes'
 
@@ -29,8 +31,9 @@ export function piece(cut: Cut, actions: readonly Action[]): Action[] {
   const startMs = cut.start * 1000
   const endMs = cut.end * 1000
   const fromMs = cut.from * 1000
-  const toMs = fromMs + (endMs - startMs) * cut.rate
-  const map = (at: number) => startMs + (at - fromMs) / cut.rate
+  const toMs = fromMs + sourceSpan(cut) * 1000
+  // Clip time back to song time, through the cut's speed ramp.
+  const map = (at: number) => unwarp(cut.ramp, cut.start, (at - fromMs) / 1000 / cut.rate) * 1000
   const out: Action[] = [{ at: startMs, pos: positionAt(actions, fromMs) }]
   for (const a of actions) {
     if (a.at <= fromMs)

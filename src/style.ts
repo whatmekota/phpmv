@@ -153,12 +153,21 @@ export const CSS = `
 .phpmv-player:fullscreen { background: #000; padding: 0 12px 10px; gap: 6px; }
 .phpmv-player:fullscreen .phpmv-screen-wrap { flex: 1; width: 100%; aspect-ratio: auto; border-radius: 0; }
 .phpmv-player:fullscreen .phpmv-transport { color: #fff; }
-.phpmv-screen { position: absolute; inset: 0; }
+.phpmv-screen { position: absolute; inset: 0; container-type: inline-size; }
 .phpmv-deck { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
 .phpmv-deck.phpmv-on { z-index: 3; }
 .phpmv-deck.phpmv-under { z-index: 2; }
 .phpmv-flash { position: absolute; inset: 0; z-index: 4; opacity: 0; pointer-events: none; background: #fff; }
-.phpmv-screen.phpmv-fill .phpmv-deck { object-fit: cover; }
+.phpmv-screen.phpmv-fill .phpmv-deck, .phpmv-deck.phpmv-panel { object-fit: cover; }
+/* Captions: big words on the beat, readable on any clip. */
+.phpmv-caps { position: absolute; inset: 0; z-index: 5; pointer-events: none; display: flex; flex-direction: column; align-items: center; padding: 6% 5%; }
+.phpmv-cap { position: absolute; left: 5%; right: 5%; text-align: center; font-family: inherit; font-weight: 900; text-transform: uppercase; letter-spacing: .03em; line-height: 1.05; color: #fff; font-size: clamp(22px, 9cqi, 120px); overflow-wrap: anywhere; }
+.phpmv-cap-top { top: 7%; }
+.phpmv-cap-center { top: 50%; translate: 0 -50%; }
+.phpmv-cap-bottom { bottom: 9%; }
+.phpmv-cap-impact { text-shadow: 0 3px 0 #000, 0 0 18px rgba(0,0,0,.75); -webkit-text-stroke: 2px #000; paint-order: stroke fill; }
+.phpmv-cap-outline { color: transparent; -webkit-text-stroke: 3px #fff; text-shadow: 0 0 14px rgba(0,0,0,.6); }
+.phpmv-cap-glow { color: #fff; text-shadow: 0 0 6px var(--accent), 0 0 18px var(--accent), 0 0 36px var(--accent), 0 2px 2px rgba(0,0,0,.6); }
 .phpmv-screen-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 5; color: rgba(255,255,255,.7); pointer-events: none; text-align: center; padding: 16px; }
 .phpmv-screen-note[hidden] { display: none; }
 .phpmv-guide { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; padding: 20px; background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent) 10%, var(--bg-900, #121016)), var(--bg-900, #121016)); }
@@ -190,21 +199,34 @@ export const CSS = `
 
 /* The timeline: cuts over the song's energy, breakdowns shaded, drops marked. */
 .phpmv-tl-wrap { position: relative; flex: none; }
-.phpmv-tl { position: relative; height: 150px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); }
+.phpmv-tl-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.phpmv-tl-hint { font-size: 12px; }
+.phpmv-tl { position: relative; height: 168px; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900, rgba(0,0,0,.2)); }
 .phpmv-tl-track { position: relative; height: 100%; min-width: 100%; }
 .phpmv-tick { position: absolute; top: 0; height: 100%; padding: 1px 0 0 3px; border-left: 1px dashed var(--faint); font-size: 10px; color: color-mix(in srgb, var(--text) 50%, transparent); pointer-events: none; font-variant-numeric: tabular-nums; }
 .phpmv-breakdown { position: absolute; top: 16px; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--faint) 6px 7px); pointer-events: auto; }
 .phpmv-dropmark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: color-mix(in srgb, var(--accent) 80%, #fff); z-index: 3; pointer-events: none; }
 .phpmv-dropmark span { position: absolute; top: 1px; right: 5px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); }
 .phpmv-tl-energy { position: absolute; left: 0; bottom: 0; height: 28px; pointer-events: none; }
-.phpmv-block { position: absolute; top: 18px; bottom: 34px; padding: 0; border: 0; border-radius: 4px; cursor: pointer; color: #fff; background-color: hsl(var(--hue) 45% 32%); background-size: cover; background-position: center; box-shadow: inset 0 -5px 0 hsl(var(--hue) 75% 58%); display: flex; align-items: flex-start; justify-content: flex-end; z-index: 2; }
+.phpmv-block { position: absolute; top: 38px; bottom: 34px; padding: 0; border: 0; border-radius: 4px; cursor: pointer; color: #fff; background-color: hsl(var(--hue) 45% 32%); background-size: cover; background-position: center; box-shadow: inset 0 -5px 0 hsl(var(--hue) 75% 58%); display: flex; align-items: flex-start; justify-content: flex-end; z-index: 2; }
 .phpmv-block:hover { filter: brightness(1.18); }
-.phpmv-block.phpmv-run { top: calc(18px + (100% - 52px) * var(--row) / var(--rows)); bottom: auto; height: calc((100% - 52px) / var(--rows) - 2px); box-shadow: inset 0 -3px 0 hsl(var(--hue) 75% 58%); }
+.phpmv-block.phpmv-run { top: calc(38px + (100% - 72px) * var(--row) / var(--rows)); bottom: auto; height: calc((100% - 72px) / var(--rows) - 2px); box-shadow: inset 0 -3px 0 hsl(var(--hue) 75% 58%); }
 .phpmv-block.phpmv-held { box-shadow: inset 0 -5px 0 hsl(var(--hue) 20% 55%); }
 .phpmv-block.phpmv-sel { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 4; }
 .phpmv-block svg { margin: 3px; filter: drop-shadow(0 0 2px rgba(0,0,0,.8)); }
 .phpmv-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.4); pointer-events: none; z-index: 5; }
-.phpmv-empty { position: absolute; top: 56px; left: 0; right: 0; text-align: center; }
+.phpmv-caplane { position: absolute; left: 0; right: 0; top: 16px; height: 19px; cursor: copy; border-bottom: 1px dashed var(--faint); z-index: 1; }
+.phpmv-caplane:hover { background: var(--faint); }
+.phpmv-capchip { position: absolute; top: 1px; height: 17px; max-width: 120px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 9px; background: color-mix(in srgb, var(--accent) 30%, var(--bg-900, #111)); color: var(--text); font: 600 10.5px/15px inherit; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.phpmv-capchip.phpmv-sel { background: var(--accent); color: var(--accent-contrast, #fff); }
+.phpmv-int { position: absolute; height: 2px; background: var(--text); opacity: .8; border-radius: 1px; pointer-events: auto; z-index: 3; }
+.phpmv-capedit { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.phpmv-capedit .phpmv-row > .phpmv-input { flex: 1; }
+.phpmv-capopts { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.phpmv-prefs-wrap, .phpmv-prefs { display: flex; flex-direction: column; gap: 4px; }
+.phpmv-pref { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.phpmv-pref-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phpmv-empty { position: absolute; top: 64px; left: 0; right: 0; text-align: center; }
 .phpmv-tip { position: absolute; z-index: 20; width: 230px; padding: 8px 10px; border-radius: 8px; background: var(--bg-850, #18151d); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.4); pointer-events: none; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .phpmv-tip[hidden] { display: none; }
 .phpmv-tip strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,6 +1,9 @@
 import type { FxPlay } from './fx'
 import type { Cut } from './planner'
 import type { MediaHandle } from './types'
+import type { Caption } from './captions'
+import { MAX_DECKS } from './lanes'
+import { rampAt } from './ramps'
 import { correction, cutIndexAt, sourceTimeAt } from './schedule'
 
 /**
@@ -23,7 +26,6 @@ import { correction, cutIndexAt, sourceTimeAt } from './schedule'
 
 /** How long before its cut a deck that had to change clip starts playing, seconds of song. */
 const LEAD = 0.5
-export const MAX_DECKS = 4
 
 export interface PlayerDeps {
   open: (video: string) => Promise<MediaHandle | null>
@@ -63,6 +65,8 @@ export interface Player {
   setCuts: (cuts: readonly Cut[]) => void
   /** The transition for each cut (same order as the cuts), and the flash colour. */
   setFx: (fx: readonly (readonly FxPlay[])[], flashColor: string) => void
+  /** Captions with when each ends; `calm`: no flashing entrances (Reduce flashing). */
+  setCaptions: (list: readonly { c: Caption, end: number }[], calm: boolean) => void
   setFill: (fill: boolean) => void
   play: () => Promise<void>
   pause: () => void
@@ -89,7 +93,12 @@ export function createPlayer(deps: PlayerDeps): Player {
   note.className = 'phpmv-screen-note'
   const flashLayer = document.createElement('div')
   flashLayer.className = 'phpmv-flash'
-  box.append(flashLayer, note)
+  const capLayer = document.createElement('div')
+  capLayer.className = 'phpmv-caps'
+  box.append(flashLayer, capLayer, note)
+  let captions: readonly { c: Caption, end: number }[] = []
+  let calmCaptions = false
+  const capShown = new Map<string, HTMLElement>()
 
   const decks: Deck[] = []
   for (let i = 0; i < MAX_DECKS; i++) {
@@ -121,6 +130,8 @@ export function createPlayer(deps: PlayerDeps): Player {
   let rate = 1
   let shown: Deck | null = null
   let shownCut = -1
+  /** The decks on screen (several for a split screen), each with the cut it shows. */
+  const shownDecks = new Map<Deck, number>()
   /** The deck a crossfade is fading out, kept on its cut until it's gone. */
   let fading: { deck: Deck, cut: number, until: number } | null = null
   let raf = 0
@@ -218,6 +229,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     d.el.load()
     if (shown === d)
       shown = null
+    shownDecks.delete(d)
   }
 
   /** The deck's cut now: the first of its cuts that hasn't ended, or -1. */
@@ -236,7 +248,9 @@ export function createPlayer(deps: PlayerDeps): Player {
   }
 
   // ─── Transitions ─────────────────────────────────────────────────────────
-  function playFx(d: Deck, prev: Deck | null, list: readonly FxPlay[]) {
+  function playFx(d: Deck, prev: Deck | null, list: readonly FxPlay[], whole: boolean) {
+    // A split screen moves as one picture.
+    const target: HTMLElement = whole ? box : d.el
     for (const f of list) {
       const s = f.strength
       const opts = { duration: f.ms, easing: 'ease-out' }
@@ -249,20 +263,20 @@ export function createPlayer(deps: PlayerDeps): Player {
         flashLayer.animate([{ opacity: 0.8 * s }, { opacity: 0, offset: 0.25 }, { opacity: 0.8 * s, offset: 0.5 }, { opacity: 0 }], { duration: f.ms })
       }
       else if (f.kind === 'zoom') {
-        d.el.animate([{ transform: `scale(${1 + 0.18 * s})` }, { transform: 'scale(1)' }], opts)
+        target.animate([{ transform: `scale(${1 + 0.18 * s})` }, { transform: 'scale(1)' }], opts)
       }
       else if (f.kind === 'shake') {
         const x = 14 * s
-        d.el.animate([{ transform: `translate(${x}px, ${-x / 2}px)` }, { transform: `translate(${-x}px, ${x / 3}px)` }, { transform: `translate(${x / 2}px, 0)` }, { transform: 'none' }], { duration: f.ms })
+        target.animate([{ transform: `translate(${x}px, ${-x / 2}px)` }, { transform: `translate(${-x}px, ${x / 3}px)` }, { transform: `translate(${x / 2}px, 0)` }, { transform: 'none' }], { duration: f.ms })
       }
       else if (f.kind === 'rgb') {
         const x = Math.round(10 * s)
-        d.el.animate([{ filter: `drop-shadow(${x}px 0 rgba(255,0,60,.85)) drop-shadow(${-x}px 0 rgba(0,220,255,.85))` }, { filter: 'none' }], opts)
+        target.animate([{ filter: `drop-shadow(${x}px 0 rgba(255,0,60,.85)) drop-shadow(${-x}px 0 rgba(0,220,255,.85))` }, { filter: 'none' }], opts)
       }
       else if (f.kind === 'blur') {
-        d.el.animate([{ filter: `blur(${(10 * s).toFixed(1)}px)`, transform: `translateX(${-24 * s}px)` }, { filter: 'blur(0px)', transform: 'none' }], opts)
+        target.animate([{ filter: `blur(${(10 * s).toFixed(1)}px)`, transform: `translateX(${-24 * s}px)` }, { filter: 'blur(0px)', transform: 'none' }], opts)
       }
-      else if (f.kind === 'fade' && prev && prev !== d) {
+      else if (f.kind === 'fade' && prev && prev !== d && !whole) {
         fading = { deck: prev, cut: prev.cut, until: performance.now() + f.ms }
         prev.el.classList.add('phpmv-under')
         const a = d.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: f.ms })
@@ -272,17 +286,62 @@ export function createPlayer(deps: PlayerDeps): Player {
     }
   }
 
-  function showDeck(d: Deck, cut: number) {
-    if (shown === d && shownCut === cut)
+  /** Bring a cut (or a split screen's panels, cuts first..first+n-1) to the top. */
+  function showGroup(first: number, n: number) {
+    if (shownCut === first && shownDecks.size === n)
       return
     const prev = shown
-    shown = d
-    shownCut = cut
-    for (const x of decks)
-      x.el.classList.toggle('phpmv-on', x === d)
-    const list = fx[cut]
+    shownDecks.clear()
+    for (let k = 0; k < n; k++) {
+      const c = cuts[first + k]
+      shownDecks.set(decks[Math.min(MAX_DECKS - 1, c.lane ?? 0)], first + k)
+    }
+    shown = decks[Math.min(MAX_DECKS - 1, cuts[first].lane ?? 0)]
+    shownCut = first
+    for (const x of decks) {
+      const ci = shownDecks.get(x)
+      x.el.classList.toggle('phpmv-on', ci !== undefined)
+      const c = ci !== undefined ? cuts[ci] : undefined
+      const split = !!c?.panels && c.panels > 1
+      x.el.classList.toggle('phpmv-panel', split)
+      x.el.style.left = split ? `${((c!.panel ?? 0) / c!.panels!) * 100}%` : ''
+      x.el.style.width = split ? `${100 / c!.panels!}%` : ''
+    }
+    const list = fx[first]
     if (list?.length && prev && !audio.paused)
-      playFx(d, prev, list)
+      playFx(shown, prev, list, n > 1)
+  }
+
+  /** The captions on screen at t: new ones come in with their entrance, gone ones go. */
+  function drawCaptions(t: number, playing: boolean) {
+    const live = new Set<string>()
+    for (const { c, end } of captions) {
+      if (c.at > t + 1e-3 || t >= end)
+        continue
+      live.add(c.id)
+      if (capShown.has(c.id))
+        continue
+      const el = document.createElement('div')
+      el.className = `phpmv-cap phpmv-cap-${c.style} phpmv-cap-${c.pos}`
+      el.textContent = c.text
+      capLayer.append(el)
+      capShown.set(c.id, el)
+      if (!playing)
+        continue
+      const anim = c.anim === 'flash' && calmCaptions ? 'pop' : c.anim
+      if (anim === 'pop')
+        el.animate([{ transform: 'scale(1.6)', opacity: 0 }, { transform: 'scale(0.95)', opacity: 1, offset: 0.6 }, { transform: 'scale(1)' }], { duration: 260, easing: 'ease-out' })
+      else if (anim === 'shake')
+        el.animate([{ transform: 'translate(-8px, 2px) rotate(-2deg)' }, { transform: 'translate(7px, -2px) rotate(2deg)' }, { transform: 'translate(-4px, 1px)' }, { transform: 'none' }], { duration: 300 })
+      else
+        el.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0.2, offset: 0.45 }, { opacity: 1 }], { duration: 360 })
+    }
+    for (const [id, el] of capShown) {
+      if (!live.has(id)) {
+        el.remove()
+        capShown.delete(id)
+      }
+    }
   }
 
   // ─── The frame loop ──────────────────────────────────────────────────────
@@ -299,13 +358,13 @@ export function createPlayer(deps: PlayerDeps): Player {
       let ci = laneCut(lane, t)
       // On screen (or fading out under the next): it stays on the cut it
       // shows, playing on, until another deck has taken over.
-      if (d === shown && shownCut >= 0 && cuts[shownCut]?.lane === lane)
-        ci = shownCut
+      if (shownDecks.has(d))
+        ci = shownDecks.get(d)!
       else if (fading && fading.deck === d && now < fading.until)
         ci = fading.cut
       d.cut = ci
       if (ci < 0 || failed.has(cuts[ci].video)) {
-        if (d !== shown || !playing)
+        if (!shownDecks.has(d) || !playing)
           d.el.pause()
         return
       }
@@ -326,7 +385,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       }
       const waitFrom = cut.start - LEAD
       // Changing over well before its cut: park at the lead-in, hidden, and wait.
-      if ((jump || d.parkedFor === ci) && t < waitFrom && d !== shown) {
+      if ((jump || d.parkedFor === ci) && t < waitFrom && !shownDecks.has(d)) {
         if (d.parkedFor !== ci) {
           d.el.currentTime = Math.max(0, sourceTimeAt(cut, waitFrom))
           d.parkedFor = ci
@@ -353,21 +412,30 @@ export function createPlayer(deps: PlayerDeps): Player {
       const c = correction(d.el.currentTime - expected)
       if (c.seek && !d.el.seeking)
         d.el.currentTime = expected
-      d.el.playbackRate = cut.rate * rate * c.factor
+      d.el.playbackRate = Math.max(0.0625, Math.min(16, cut.rate * rampAt(cut.ramp, t) * rate * c.factor))
       if (d.el.paused)
         d.el.play().catch(() => {})
     })
 
     const i = cutIndexAt(cuts, t)
     if (i >= 0) {
-      const cut = cuts[i]
-      const d = decks[Math.min(MAX_DECKS - 1, cut.lane ?? 0)]
-      if (d.video === cut.video && d.el.readyState >= 2 && !failed.has(cut.video))
-        showDeck(d, i)
+      // The group: a cut, or a split screen's panels (the cuts starting together).
+      let first = i
+      while (first > 0 && cuts[first - 1].start === cuts[i].start)
+        first--
+      const n = i - first + 1
+      let ready = true
+      for (let k = first; k <= i && ready; k++) {
+        const d = decks[Math.min(MAX_DECKS - 1, cuts[k].lane ?? 0)]
+        ready = d.video === cuts[k].video && d.el.readyState >= 2 && !failed.has(cuts[k].video)
+      }
+      if (ready)
+        showGroup(first, n)
     }
+    drawCaptions(t, playing)
 
     closeUnused()
-    setNote(shown ? '' : 'Loading the clips…')
+    setNote(shownDecks.size ? '' : 'Loading the clips…')
     if (now - lastEmit > 250 || shownCut !== lastCut) {
       lastEmit = now
       lastCut = shownCut
@@ -385,8 +453,12 @@ export function createPlayer(deps: PlayerDeps): Player {
       release(d)
     shown = null
     shownCut = -1
-    for (const x of decks)
-      x.el.classList.remove('phpmv-on')
+    shownDecks.clear()
+    for (const x of decks) {
+      x.el.classList.remove('phpmv-on', 'phpmv-panel')
+      x.el.style.left = ''
+      x.el.style.width = ''
+    }
     closeUnused()
   }
 
@@ -429,6 +501,13 @@ export function createPlayer(deps: PlayerDeps): Player {
     setFx(list, color) {
       fx = list
       flashColor = color
+    },
+    setCaptions(list, calm) {
+      captions = list
+      calmCaptions = calm
+      for (const el of capShown.values())
+        el.remove()
+      capShown.clear()
     },
     setFill(fill) {
       box.classList.toggle('phpmv-fill', fill)

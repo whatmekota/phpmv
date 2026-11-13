@@ -50,6 +50,8 @@ describe('keys', () => {
     assert.equal(keyAction({ key: 'r', ctrlKey: true }, false), null)
     assert.equal(keyAction({ key: 'Escape' }, false), null)
     assert.equal(keyAction({ key: 'm' }, false), 'mute')
+    assert.equal(keyAction({ key: 'u' }, false), 'like')
+    assert.equal(keyAction({ key: 'D' }, false), 'ban')
     assert.equal(keyAction({ key: 'ArrowUp' }, false), 'louder')
     assert.equal(keyAction({ key: '-' }, false), 'quieter')
     assert.equal(keyAction({ key: 'ArrowDown' }, true), null)

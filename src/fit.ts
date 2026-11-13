@@ -1,7 +1,8 @@
 import type { Slot } from './cuts'
 import type { ClipProfile, Run } from './strokes'
 import type { TargetOption } from './targets'
-import { median } from './strokes'
+import { median, strokeSpeed } from './strokes'
+import { intensityOf } from './taste'
 
 /**
  * How well a piece of a clip fits a cut: the heart of clip choice.
@@ -24,6 +25,11 @@ import { median } from './strokes'
 export interface FitOptions {
   /** How far the playback speed may be nudged, 0–0.25 (0.15 = 0.85–1.15). */
   maxNudge: number
+  /**
+   * Clip intensity following the music: `weight` 0-1, and the pool's range
+   * of stroke speed (taste.speedRange). Needs the slot's `want`.
+   */
+  intensity?: { weight: number, lo: number, hi: number }
 }
 
 export interface Fit {
@@ -42,6 +48,26 @@ export interface Fit {
   spm: number
   /** Mean distance of its stroke bottoms from the targets, in periods (0 = on the beat). */
   error: number
+  /** How hard it goes, 0-1 against the pool (with o.intensity), else -1. */
+  intensity: number
+  /**
+   * What missing the music's intensity costs: kept apart from `cost` (the
+   * beat fit), so it only chooses among pieces that fit the beat about as
+   * well as the best (see the planner).
+   */
+  taste: number
+}
+
+/** Up to this much cost for a clip as far as can be from the music's intensity (at full weight). */
+const W_INTENSITY = 0.9
+
+/** A segment's intensity (0-1, or -1 without a range) and what missing the slot's wish costs. */
+function intensityCost(speed: number, slot: Slot, o: FitOptions): { x: number, cost: number } {
+  const t = o.intensity
+  if (!t)
+    return { x: -1, cost: 0 }
+  const x = intensityOf(speed, t)
+  return { x, cost: slot.want === undefined || t.weight <= 0 ? 0 : W_INTENSITY * t.weight * Math.abs(x - slot.want) }
 }
 
 const W_NUDGE = 1.2
@@ -51,12 +77,12 @@ const W_STILL = 1.5
 const W_DEPTH = 0.6
 
 /** Speed for a wanted stretch `raw`, held to the nudge range, and what holding it costs. */
-export function nudge(raw: number, maxNudge: number): { rate: number, cost: number, misfit: number } {
+export function nudge(raw: number, maxNudge: number, lean = 1): { rate: number, cost: number, misfit: number } {
   const lo = 1 - maxNudge
   const hi = 1 + maxNudge
   const rate = Math.max(lo, Math.min(hi, raw))
   const misfit = Math.abs(Math.log(raw / rate))
-  return { rate, misfit, cost: W_NUDGE * Math.abs(Math.log(rate)) + W_MISFIT * misfit }
+  return { rate, misfit, cost: W_NUDGE * Math.abs(Math.log(rate / lean)) + W_MISFIT * misfit }
 }
 
 /** The depth a cut wants: deeper strokes for louder music. */
@@ -75,7 +101,7 @@ function depthCost(amp: number, energy: number): number {
 }
 
 /** A held shot (no rhythm): any steady action, slower and deeper preferred, at its own speed. */
-export function fitHeld(clip: ClipProfile, j: number, slot: Slot): Fit | null {
+export function fitHeld(clip: ClipProfile, j: number, slot: Slot, o: FitOptions = { maxNudge: 0 }): Fit | null {
   const s = clip.strokes[j]
   if (!s)
     return null
@@ -92,7 +118,11 @@ export function fitHeld(clip: ClipProfile, j: number, slot: Slot): Fit | null {
   const amp = meanAmp(clip, j, Math.min(end, j + 6))
   let cost = W_STILL * (1 - active) + Math.max(0, 0.7 - period) * 1.2
   cost += depthCost(amp, Math.min(slot.energy, 0.5))
-  return { stroke: j, option: -1, rate: 1, from, cost, ratio: 0, spm: 60 / period, error: 0 }
+  let speed = 0
+  for (let i = j; i <= Math.min(end, j + 6); i++)
+    speed += strokeSpeed(clip.strokes[i]) / (Math.min(end, j + 6) - j + 1)
+  const ic = intensityCost(speed, slot, o)
+  return { stroke: j, option: -1, rate: 1, from, cost, ratio: 0, spm: 60 / period, error: 0, intensity: ic.x, taste: ic.cost }
 }
 
 /** The clip's stroke j against target option `opt` of a slot; null when it can't fit at all. */
@@ -121,7 +151,7 @@ export function fitStroke(clip: ClipProfile, j: number, slot: Slot, opt: TargetO
     period = strokes[j].end - strokes[j].start
     raw = period / opt.period
   }
-  const n = nudge(raw, o.maxNudge)
+  const n = nudge(raw, o.maxNudge, slot.lean)
   const rate = n.rate
   const lead = times[0] - slot.start
   const from = strokes[j].start - lead * rate
@@ -145,8 +175,12 @@ export function fitStroke(clip: ClipProfile, j: number, slot: Slot, opt: TargetO
   const active = Math.min(1, Math.max(0, (activeEnd - from) / (srcEnd - from)))
 
   const amp = meanAmp(clip, j, j + Math.max(0, mm - 1))
+  let speed = 0
+  for (let k = j; k <= j + Math.max(0, mm - 1); k++)
+    speed += strokeSpeed(strokes[k]) / Math.max(1, mm)
+  const ic = intensityCost(speed * rate, slot, o)
   const cost = opt.cost + n.cost + W_PHASE * error + W_STILL * (1 - active) + depthCost(amp, slot.energy)
-  return { stroke: j, option: optIndex, rate, from, cost, ratio: opt.ratio, spm: (60 * rate) / period, error }
+  return { stroke: j, option: optIndex, rate, from, cost, ratio: opt.ratio, spm: (60 * rate) / period, error, intensity: ic.x, taste: ic.cost }
 }
 
 /**
@@ -159,7 +193,7 @@ export function estimateRun(clip: ClipProfile, run: Run, slot: Slot, opt: Target
   let cost = 0
   let rate = 1
   if (opt) {
-    const n = nudge(run.period / opt.period, o.maxNudge)
+    const n = nudge(run.period / opt.period, o.maxNudge, slot.lean)
     rate = n.rate
     cost += opt.cost + n.cost + depthCost(run.amp, slot.energy)
   }

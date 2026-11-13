@@ -1,10 +1,12 @@
 import type { App } from './app'
 import type { FxKind, FxPresetId, Transitions } from './fx'
+import type { Caption } from './captions'
 import type { Cut } from './planner'
 import type { DeviceSource, Project } from './project'
 import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
+import { nearestBeat } from './captions'
 import { energyBins, keyAction, neighbourShot, poolAdvice, songFacts } from './facts'
 import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
 import { filterPool, folders, looksLikePmv } from './pool'
@@ -182,7 +184,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const helpBtn = h('button', { 'type': 'button', 'class': 'phpmv-btn phpmv-icon', 'title': 'Keys', 'aria-label': 'Keys', 'onclick': () => toggleHelp() }, '?')
   const helpPop = h('div', { class: 'phpmv-pop phpmv-help', hidden: true },
     h('h3', {}, 'Keys'),
-    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
+    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
       .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))))
   const head = h('header', { class: 'phpmv-head' },
     h('div', { class: 'phpmv-brand' }, 'phpmv'),
@@ -231,7 +233,22 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const track = h('div', { class: 'phpmv-tl-track' })
   const timeline = h('div', { 'class': 'phpmv-tl', 'aria-label': 'Timeline' }, track)
   const tip = h('div', { class: 'phpmv-tip', hidden: true })
-  const tlWrap = h('div', { class: 'phpmv-tl-wrap' }, timeline, tip)
+  const addCapBtn = h('button', { type: 'button', class: 'phpmv-btn phpmv-small', title: 'A caption on the beat at the playhead (or click the caption row)', onclick: () => addCaptionAt(player.state().time) }, '+ Caption')
+  const dropCapsBtn = h('button', { type: 'button', class: 'phpmv-btn phpmv-small', title: 'A caption on every drop found in the song', onclick: () => {
+    const n = app.captionDrops()
+    if (!n)
+      flashHint('Every drop has a caption already (or no drops were found).')
+  } }, 'Captions on every drop')
+  const toolHint = h('span', { class: 'phpmv-muted phpmv-tl-hint' })
+  const tlTools = h('div', { class: 'phpmv-tl-tools' }, addCapBtn, dropCapsBtn, toolHint)
+  function flashHint(text: string) {
+    toolHint.textContent = text
+    setTimeout(() => {
+      if (toolHint.textContent === text)
+        toolHint.textContent = ''
+    }, 3000)
+  }
+  const tlWrap = h('div', { class: 'phpmv-tl-wrap' }, tlTools, timeline, tip)
   const inspector = h('div', { class: 'phpmv-insp' })
   playerBox.append(transport)
   const stage = h('section', { class: 'phpmv-stage' }, playerBox, tlWrap, inspector)
@@ -509,7 +526,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const LENGTHS = [1, 2, 4, 8, 16, 32]
     const lengthSelect = (key: 'calmBeats' | 'midBeats' | 'intenseBeats' | 'minBeats' | 'maxBeats', label: string) =>
       select(String(r[key]), opts(LENGTHS.includes(r[key]) ? LENGTHS : [...LENGTHS, r[key]].sort((x, y) => x - y), beatsLabel), v => setRules({ [key]: Number(v) }), label)
-    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge', max: number, label: (n: number) => string, aria: string) => {
+    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge' | 'intensity' | 'match', max: number, label: (n: number) => string, aria: string) => {
       const val = h('span', { class: 'phpmv-num phpmv-val' }, label(Math.round(r[key] * 100)))
       const range = h('input', { 'type': 'range', 'min': '0', 'max': String(max), 'step': '1', 'value': String(Math.round(r[key] * 100)), 'class': 'phpmv-range', 'aria-label': aria, 'oninput': () => {
         val.textContent = label(Number(range.value))
@@ -547,6 +564,17 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       check(r.half, 'Allow half time (a stroke every two beats)', v => setRules({ half: v })),
       check(r.double, 'Allow double time (two strokes a beat, slow songs)', v => setRules({ double: v })),
       field('A video may come back after', select(String(r.repeatAfter), opts([1, 2, 3, 4, 6, 8], n => `${n} cut${n === 1 ? '' : 's'}`), v => setRules({ repeatAfter: Number(v) }))),
+      field('Clip intensity follows the music', percent('intensity', 100, n => `${n}%`, 'Clip intensity follows the music'), 'Calm clips in breakdowns, the hardest on the drops, rising through the build-up.'),
+      field('Match cuts', percent('match', 100, n => `${n}%`, 'Match cuts'), 'The next clip picks up where the last left off: the stroke at the same place, moving the same way, a similar picture.'),
+      h('p', { class: 'phpmv-hint' }, 'Up to the middle, these only choose among clips that land on the beat as well; above, they may give up a little of that.'),
+      h('h4', {}, 'Speed ramps'),
+      segmented(r.ramps, [{ value: 'off', label: 'Off' }, { value: 'subtle', label: 'Subtle' }, { value: 'strong', label: 'Strong' }], v => setRules({ ramps: v }), 'Speed ramps'),
+      h('p', { class: 'phpmv-hint' }, 'A short slow-down into each drop, snapping back on the first kick, and a little faster through the build-up. The strokes still land on the beat.'),
+      h('h4', {}, 'Split screen'),
+      segmented(r.split, [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto', title: 'When most clips are portrait' }, { value: '2', label: '2 side by side' }, { value: '3', label: '3 side by side' }], v => setRules({ split: v }), 'Split screen'),
+      check(r.splitIntense, 'Only where the music is intense', v => setRules({ splitIntense: v })),
+      h('p', { class: 'phpmv-hint' }, 'Portrait clips side by side to fill the frame, each lined up on the beat.'),
+      prefsSection(),
     )
 
     const device = segmented(s.device, s.mode === 'make'
@@ -598,6 +626,33 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'))
   }
   let lastFx: FxPresetId = 'none'
+  let drawnPrefs: unknown = null
+
+  /** The likes and bans, to look over and clear. */
+  function prefsSection(): HTMLElement {
+    const p = app.prefs()
+    const list = (kind: 'likes' | 'bans', title: string) => {
+      const items = p[kind]
+      return h('div', { class: 'phpmv-prefs' },
+        h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-label' }, `${title} (${items.length})`),
+          items.length ? h('button', { type: 'button', class: 'phpmv-link phpmv-danger', onclick: () => {
+            app.clearPrefs(kind)
+            keepFolds(stepStyle, buildStyle)
+          } }, 'Clear all') : null),
+        ...items.slice(-30).reverse().map((x) => {
+          const idx = items.indexOf(x)
+          const del = h('button', { 'type': 'button', 'class': 'phpmv-chip-x', 'aria-label': 'Remove', 'onclick': () => {
+            app.removePref(kind, idx)
+            keepFolds(stepStyle, buildStyle)
+          } })
+          del.innerHTML = ICON.x
+          return h('div', { class: 'phpmv-pref' }, h('span', { class: 'phpmv-pref-title', title: x.title ?? x.key }, x.title ?? x.key), h('span', { class: 'phpmv-muted phpmv-num' }, `${clock(x.from)}–${clock(x.to)}`), del)
+        }))
+    }
+    return h('div', { class: 'phpmv-prefs-wrap' }, h('h4', {}, 'Your likes and bans'),
+      h('p', { class: 'phpmv-hint' }, 'From More like this and Never this bit on a cut; kept for every PMV, by the video’s fingerprint.'),
+      list('likes', 'More like this'), list('bans', 'Never these bits'))
+  }
 
   // ─── Header: mode, projects, help ────────────────────────────────────────
   function buildHead() {
@@ -788,14 +843,30 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       const c = energyCanvas
       requestAnimationFrame(() => drawEnergy(c, [], d))
     }
+    // How hard each cut's clip goes, a mark over the music's energy.
+    for (const c of shots) {
+      if (c.intensity !== undefined && c.lane === undefined && !c.panel)
+        track.append(h('div', { class: 'phpmv-int', style: `left:${c.start * pps}px;width:${Math.max(2, (c.end - c.start) * pps - 1)}px;bottom:${2 + c.intensity * 22}px`, title: `Clip intensity ${Math.round(c.intensity * 100)}%` }))
+    }
+    // The caption row: click it to add one on the nearest beat.
+    capLane = h('div', { class: 'phpmv-caplane', title: 'Click to add a caption on the nearest beat', onclick: (e: MouseEvent) => {
+      const r = track.getBoundingClientRect()
+      addCaptionAt((e.clientX - r.left) / pps)
+    } })
+    track.append(capLane)
+    drawCaptionLane()
     const decks = st.settings.rules.decks
     shots.forEach((c, i) => {
       const b = h('button', {
         'type': 'button',
-        'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined ? ' phpmv-run' : ''}`,
-        'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : ''}`,
-        'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
-        'onclick': () => app.select(i),
+        'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined || c.panels ? ' phpmv-run' : ''}`,
+        'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : c.panels ? `;--row:${c.panel ?? 0};--rows:${c.panels}` : ''}`,
+        'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : c.panels ? `Panel ${(c.panel ?? 0) + 1} of ${c.panels}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
+        'onclick': () => {
+          selCaption = null
+          app.select(i)
+          drawInspector()
+        },
         'ondblclick': () => app.playFrom(i),
         'onmouseenter': (e: MouseEvent) => showTip(c, e),
         'onmousemove': (e: MouseEvent) => moveTip(e),
@@ -808,6 +879,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       track.append(b)
     })
     track.append(playhead)
+    drawnCaps = st.captions
     if (!shots.length)
       track.append(h('div', { class: 'phpmv-muted phpmv-empty' }, facts ? 'The cuts show here over the song’s energy, drops marked.' : 'The cuts show here once you make a PMV.'))
     drawnSelected = -2
@@ -857,7 +929,13 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   function drawInspector() {
     const st = app.state()
     drawnSelected = st.selected
-    blocks.forEach((b, i) => b.classList.toggle('phpmv-sel', i === st.selected))
+    blocks.forEach((b, i) => b.classList.toggle('phpmv-sel', i === st.selected && !selCaption))
+    capLane?.querySelectorAll<HTMLElement>('.phpmv-capchip').forEach(el => el.classList.toggle('phpmv-sel', el.dataset.id === selCaption))
+    const cap = st.captions.find(x => x.id === selCaption)
+    if (cap) {
+      drawCaptionEditor(cap)
+      return
+    }
     const c = st.shots[st.selected]
     if (!c) {
       inspector.replaceChildren()
@@ -887,13 +965,104 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         lock,
         h('button', { type: 'button', class: 'phpmv-btn', title: 'Another clip for this cut', onclick: () => void app.another(i) }, 'Another clip'),
         h('button', { type: 'button', class: 'phpmv-btn', onclick: () => app.playFrom(i) }, 'Play from here'),
-        open),
+        open,
+        h('button', { type: 'button', class: 'phpmv-btn', title: 'More like this: this video, and this piece of it, come up more in later plans (U)', onclick: () => void app.like(i) }, '\u{1F44D} More like this'),
+        h('button', { type: 'button', class: 'phpmv-btn', title: 'Never this bit: leave this piece out from now on, and swap it now (D)', onclick: () => void app.ban(i) }, '\u{1F44E} Never this bit'),
+        h('button', { type: 'button', class: 'phpmv-btn', title: 'A caption at this cut, until the next one', onclick: () => {
+          selCaption = app.addCaption(c.start, 'YES', { until: 'cut' })
+          drawInspector()
+        } }, 'Caption here')),
       iconBtn(ICON.next, 'The cut after (→)', () => move(1)))
+  }
+
+  // ─── Captions ────────────────────────────────────────────────────────────
+  let selCaption: string | null = null
+  let capLane: HTMLElement | null = null
+  let drawnCaps: unknown = null
+
+  function addCaptionAt(t: number) {
+    const st = app.state()
+    if (!st.cuts.length && !st.analysis) {
+      flashHint('Make the PMV first, then add captions.')
+      return
+    }
+    const at = nearestBeat(st.analysis?.beats ?? [], Math.max(0, t))
+    selCaption = app.addCaption(at)
+    drawInspector()
+    requestAnimationFrame(() => inspector.querySelector<HTMLInputElement>('.phpmv-cap-text')?.select())
+  }
+
+  function drawCaptionLane() {
+    if (!capLane)
+      return
+    const st = app.state()
+    drawnCaps = st.captions
+    capLane.replaceChildren(...st.captions.map(c => h('button', {
+      'type': 'button',
+      'class': `phpmv-capchip${c.id === selCaption ? ' phpmv-sel' : ''}`,
+      'data-id': c.id,
+      'style': `left:${c.at * pps}px`,
+      'title': `${c.text} at ${clock(c.at, true)}`,
+      'onclick': (e: MouseEvent) => {
+        e.stopPropagation()
+        selCaption = c.id
+        drawInspector()
+      },
+    }, c.text || '…')))
+  }
+
+  function drawCaptionEditor(c: Caption) {
+    const set = (patch: Partial<Caption>, redraw = true) => {
+      app.updateCaption(c.id, patch)
+      if (redraw)
+        drawInspector()
+    }
+    const text = h('input', { 'class': 'phpmv-input phpmv-cap-text', 'value': c.text, 'maxlength': '80', 'aria-label': 'Caption text', 'oninput': () => set({ text: text.value }, false) })
+    const lasts = c.until === 'beats' ? String(c.beats) : c.until
+    inspector.replaceChildren(
+      h('div', { class: 'phpmv-capedit' },
+        h('div', { class: 'phpmv-row' }, h('strong', {}, `Caption at ${clock(c.at, true)}`),
+          iconBtn(ICON.prev, 'A beat earlier', () => set({ at: shiftBeat(c.at, -1) })),
+          iconBtn(ICON.next, 'A beat later', () => set({ at: shiftBeat(c.at, 1) })),
+          text),
+        h('div', { class: 'phpmv-capopts' },
+          field('Look', segmented(c.style, [{ value: 'impact', label: 'Impact' }, { value: 'outline', label: 'Outline' }, { value: 'glow', label: 'Glow' }], v => set({ style: v }), 'Look')),
+          field('Where', segmented(c.pos, [{ value: 'top', label: 'Top' }, { value: 'center', label: 'Middle' }, { value: 'bottom', label: 'Bottom' }], v => set({ pos: v }), 'Where')),
+          field('Lasts', select(lasts, [['beat', 'One beat'], ['2', '2 beats'], ['4', '4 beats'], ['8', '8 beats'], ['cut', 'Until the next cut']], v => set(v === 'beat' || v === 'cut' ? { until: v } : { until: 'beats', beats: Number(v) }), 'Lasts')),
+          field('Comes in', segmented(c.anim, [{ value: 'pop', label: 'Pop' }, { value: 'shake', label: 'Shake' }, { value: 'flash', label: 'Flash', title: 'Pops instead with Reduce flashing' }], v => set({ anim: v }), 'Comes in'))),
+        h('div', { class: 'phpmv-row' },
+          h('button', { type: 'button', class: 'phpmv-btn', onclick: () => {
+            app.seek(Math.max(0, c.at - 1))
+            if (!player.state().playing)
+              void app.play()
+          } }, 'Play it'),
+          h('button', { type: 'button', class: 'phpmv-btn phpmv-danger', onclick: () => {
+            app.removeCaption(c.id)
+            selCaption = null
+            drawInspector()
+          } }, 'Delete'),
+          h('button', { type: 'button', class: 'phpmv-btn', onclick: () => {
+            selCaption = null
+            drawInspector()
+          } }, 'Done'))))
+  }
+
+  /** A beat earlier or later than t. */
+  function shiftBeat(t: number, dir: 1 | -1): number {
+    const beats = app.state().analysis?.beats ?? []
+    if (!beats.length)
+      return Math.max(0, t + dir * 0.5)
+    const i = beats.findIndex(b => b > t + 0.02)
+    if (dir > 0)
+      return i >= 0 ? beats[i] : t
+    const prev = beats.filter(b => b < t - 0.02)
+    return prev.length ? prev[prev.length - 1] : t
   }
 
   function move(dir: 1 | -1) {
     const st = app.state()
     const i = neighbourShot(st.shots, st.selected, dir, player.state().time)
+    selCaption = null
     if (i >= 0) {
       app.select(i)
       scrollTo(i)
@@ -922,6 +1091,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       move(act === 'next' ? 1 : -1)
     else if (act === 'help')
       toggleHelp()
+    else if (act === 'like' && st.selected >= 0)
+      void app.like(st.selected)
+    else if (act === 'ban' && st.selected >= 0)
+      void app.ban(st.selected)
     else if (act === 'mute')
       app.setMuted(!app.volume().muted)
     else if (act === 'louder' || act === 'quieter')
@@ -996,6 +1169,13 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       drawTimeline()
     if (drawnSelected !== st.selected)
       drawInspector()
+    if (drawnCaps !== st.captions)
+      drawCaptionLane()
+    // Likes and bans changed (U, D): their list in Advanced.
+    if (drawnPrefs !== app.prefs()) {
+      drawnPrefs = app.prefs()
+      keepFolds(stepStyle, buildStyle)
+    }
   }
 
   let lastScroll = 0

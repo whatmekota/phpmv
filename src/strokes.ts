@@ -269,6 +269,11 @@ export interface ClipProfile {
   runs: Run[]
   /** For each stroke, the last stroke of the unbroken chain it starts (strokes back to back). */
   chainEnd: number[]
+  /** Its script, packed (ms and 0-100), for where the stroke is at any moment (match cuts). */
+  at: Int32Array
+  pos: Uint8Array
+  /** Portrait picture, when known: for split-screen panels. */
+  portrait?: boolean
 }
 
 /** Read a clip's stroke script into what the planner needs. */
@@ -283,8 +288,41 @@ export function profileClip(id: string, actions: readonly Action[], durationS: n
   }
   const scriptEnd = clean.length ? clean[clean.length - 1].at / 1000 : 0
   const duration = durationS && durationS > 0 ? durationS : scriptEnd
-  return { id, duration, strokes, runs, chainEnd }
+  const at = Int32Array.from(clean, a => a.at)
+  const pos = Uint8Array.from(clean, a => Math.round(a.pos))
+  return { id, duration, strokes, runs, chainEnd, at, pos }
 }
+
+/**
+ * Where a clip's stroke is at `t` seconds of it, 0-100, and which way it
+ * moves (1 up, -1 down, 0 still): what a match cut lines up.
+ */
+export function phaseAt(clip: Pick<ClipProfile, 'at' | 'pos'>, t: number): { pos: number, dir: -1 | 0 | 1 } {
+  const ms = t * 1000
+  const n = clip.at.length
+  if (!n)
+    return { pos: 50, dir: 0 }
+  if (ms <= clip.at[0])
+    return { pos: clip.pos[0], dir: 0 }
+  if (ms >= clip.at[n - 1])
+    return { pos: clip.pos[n - 1], dir: 0 }
+  let lo = 0
+  let hi = n - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (clip.at[mid] <= ms)
+      lo = mid
+    else
+      hi = mid
+  }
+  const a = clip.pos[lo]
+  const b = clip.pos[hi]
+  const pos = a + ((b - a) * (ms - clip.at[lo])) / (clip.at[hi] - clip.at[lo])
+  return { pos, dir: b > a ? 1 : b < a ? -1 : 0 }
+}
+
+/** A stroke's speed, position units a second (a full stroke at 120/min is 400). */
+export const strokeSpeed = (s: Stroke) => (2 * s.amp) / Math.max(0.05, s.end - s.start)
 
 /** Index of the first stroke starting at or after `t` (seconds); strokes.length if none. */
 export function firstStrokeFrom(strokes: readonly Stroke[], t: number): number {

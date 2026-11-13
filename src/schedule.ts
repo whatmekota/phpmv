@@ -1,4 +1,5 @@
 import type { Cut } from './planner'
+import { integral } from './ramps'
 
 /**
  * When each cut plays, for the player. Pure: the player asks it, every
@@ -24,9 +25,9 @@ export function cutIndexAt(cuts: readonly Cut[], t: number): number {
   return found
 }
 
-/** Where cut's clip should be at song time t, seconds. */
+/** Where cut's clip should be at song time t, seconds (its speed ramp included). */
 export function sourceTimeAt(cut: Cut, t: number): number {
-  return cut.from + (t - cut.start) * cut.rate
+  return cut.from + cut.rate * integral(cut.ramp, cut.start, t)
 }
 
 /** Cuts to have ready from the one at index `i`: it and the next `ahead`. */

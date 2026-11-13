@@ -1,8 +1,10 @@
+import type { Caption } from './captions'
 import type { Transitions } from './fx'
 import type { Cut } from './planner'
 import type { PoolFilter } from './pool'
 import type { Pace, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
+import { readCaptions } from './captions'
 import { FX_PRESETS, readTransitions } from './fx'
 import { inTurn } from './lanes'
 import { NO_FILTER } from './pool'
@@ -66,6 +68,8 @@ export interface Project {
   shots: Cut[]
   /** The cuts as shown, each with its deck. */
   cuts: Cut[]
+  /** Words on the beats. */
+  captions: Caption[]
 }
 
 /** Projects kept; the oldest go past this. */
@@ -163,6 +167,7 @@ export function parseProject(x: unknown): Project | null {
     duration: num(x.duration, cuts[cuts.length - 1].end),
     shots,
     cuts,
+    captions: readCaptions(x.captions),
   }
 }
 
@@ -179,6 +184,6 @@ export function upsert(list: readonly Project[], p: Project): Project[] {
  * What makes a project what it is, as one string: its settings, its seed and
  * its planned cuts. Unsaved changes show when it differs from the saved one.
  */
-export function projectSignature(settings: Settings, seed: number, shots: readonly Cut[]): string {
-  return JSON.stringify([settings, seed, shots.map(c => [c.video, c.start.toFixed(2), c.from.toFixed(2), c.rate.toFixed(3), c.lane ?? -1, c.locked ? 1 : 0])])
+export function projectSignature(settings: Settings, seed: number, shots: readonly Cut[], captions: readonly Caption[] = []): string {
+  return JSON.stringify([settings, seed, shots.map(c => [c.video, c.start.toFixed(2), c.from.toFixed(2), c.rate.toFixed(3), c.lane ?? -1, c.panel ?? -1, c.locked ? 1 : 0]), captions])
 }

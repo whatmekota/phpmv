@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Clip intensity follows the music**: each clip piece's own intensity (how fast and deep its strokes go) is weighed against the music's: calm clips in breakdowns, the hardest on the drops, rising through the build-up. A thin line on the timeline shows each cut's. Strength under Advanced (50% by default).
+- **Match cuts**: the next clip picks up where the last left off, its stroke at the same place and moving the same way, and a similar picture (average colour, from the thumbnails, for pools up to 150 clips). Strength under Advanced (50%).
+- Both only choose among pieces that land on the beat as well as the best one (above 50% they may give up a little of that): the stroke fit stays as tight as before.
+- **Speed ramps** (Off / Subtle / Strong; on in Every kick): the picture at half speed over the last beat (two when strong) into each drop, snapping back on the first kick; through the build-up the clips lean to the fast end of the speed nudge. Half speed keeps the strokes on the beat (every other one), and the fit accounts for the ramp.
+- **Split screen** for portrait clips: 2 or 3 side by side to fill the frame (Auto when most of the pool is portrait), each its own clip lined up on the beat; optionally only where the music is intense. Transitions move the whole frame. Up to 8 decks.
+- **More like this / Never this bit** on a cut (U / D): liked videos and pieces come up more in later plans, banned pieces never again (that cut is swapped at once). Kept across projects by the video's fingerprint; listed under Advanced to remove or clear.
+- **Captions**: words on the beat, PMV style. A caption row on the timeline (click it to add one on the nearest beat), **+ Caption**, **Captions on every drop**, and Caption here on a cut. Each has its text, look (impact, outline, glow), place, length (a beat, a few, until the next cut) and entrance (pop, shake, flash; Reduce flashing makes flash a pop). Saved with the project.
+
 ## 0.3.0
 
 - **A clearer page**: three steps down the side (1 Song or PMV, 2 Clips, 3 Style), each marked done, and **Make PMV** always at the foot, saying what's missing until it can go. Reshuffle and Play beside it.

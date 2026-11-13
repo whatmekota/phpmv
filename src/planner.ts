@@ -1,9 +1,14 @@
 import type { Slot } from './cuts'
 import type { Fit, FitOptions } from './fit'
 import type { ClipProfile, Run } from './strokes'
+import type { Knot } from './ramps'
 import type { Target } from './targets'
+import type { Prefs } from './taste'
 import { estimateRun, fitHeld, fitStroke } from './fit'
+import { integral, onBeatTargets } from './ramps'
 import { rng } from './rng'
+import { phaseAt } from './strokes'
+import { colorCost, isBanned, matchCost, prefCost } from './taste'
 
 /**
  * Picking a clip segment for every cut.
@@ -41,6 +46,13 @@ export interface Cut {
   lane?: number
   /** On a cut as shown: the index of the planned cut (or run) it shows. */
   shot?: number
+  /** A speed ramp over it: the clip is at from + rate * integral of the multiplier (ramps.ts). */
+  ramp?: Knot[]
+  /** Split screen: this panel of `panels`. */
+  panel?: number
+  panels?: number
+  /** How hard its clip goes, 0-1 against the pool. */
+  intensity?: number
   /** Its length in bars (0 for a held shot). */
   bars: number
   /** Clip strokes per beat or device stroke (0 for a held shot), the shown strokes/min, and how far off the beat they land (periods). */
@@ -63,6 +75,39 @@ export interface PlanInput {
    * many runs play at once.
    */
   repeatAfter?: number
+  /** Match cuts, 0-1: how much a cut should join the one before (stroke phase, colour). */
+  match?: number
+  /**
+   * Taste (intensity, match cuts, likes) chooses only among pieces whose
+   * beat fit is within this much cost of the best one (taste.tasteSlack):
+   * small, so the strokes land on the beat as well as without it.
+   */
+  tasteSlack?: number
+  /** A video's average colour [r, g, b], when known, for match cuts. */
+  colorOf?: (video: string) => readonly number[] | null | undefined
+  /** Likes and bans, and the key they use for a video (its fingerprint, or its id). */
+  prefs?: Prefs
+  keyOf?: (video: string) => string
+}
+
+/** Up to this much cost for a cut joining the one before badly (at full weight). */
+const W_MATCH = 0.6
+const W_COLOR = 0.4
+
+/** Clips by id, made once per pool. */
+const byIdCache = new WeakMap<readonly ClipProfile[], Map<string, ClipProfile>>()
+function clipById(clips: readonly ClipProfile[], id: string): ClipProfile | undefined {
+  let m = byIdCache.get(clips)
+  if (!m) {
+    m = new Map(clips.map(c => [c.id, c]))
+    byIdCache.set(clips, m)
+  }
+  return m.get(id)
+}
+
+/** How much of its clip a cut shows, seconds of the clip (its ramp included). */
+export function sourceSpan(c: { start: number, end: number, rate: number, ramp?: Knot[] }): number {
+  return c.rate * integral(c.ramp, c.start, c.end)
 }
 
 /** Close calls within this much cost are a coin toss, decided by the seed. */
@@ -96,7 +141,7 @@ interface State {
 
 function remember(st: State, cut: Cut, index: number) {
   const list = st.used.get(cut.video) ?? []
-  list.push({ from: cut.from, to: cut.from + (cut.end - cut.start) * cut.rate })
+  list.push({ from: cut.from, to: cut.from + sourceSpan(cut) })
   st.used.set(cut.video, list)
   st.lastAt.set(cut.video, Math.max(st.lastAt.get(cut.video) ?? -Infinity, index))
   st.count.set(cut.video, (st.count.get(cut.video) ?? 0) + 1)
@@ -136,10 +181,16 @@ function cutOf(slot: Slot, clip: ClipProfile, f: Fit): Cut {
     spm: Math.round(f.spm),
     error: Math.round(f.error * 100) / 100,
     ...(slot.lane !== undefined ? { lane: slot.lane } : {}),
+    ...(slot.ramp ? { ramp: slot.ramp } : {}),
+    ...(slot.panels ? { panel: slot.panel, panels: slot.panels } : {}),
+    ...(f.intensity >= 0 ? { intensity: Math.round(f.intensity * 100) / 100 } : {}),
   }
 }
 
 interface Pick { cut: Cut, total: number }
+
+/** Taste's room by default: see PlanInput.tasteSlack. */
+const TASTE_SLACK = 0.05
 
 /** The best segment for one slot, or null when no clip has anything usable. */
 function pickFor(
@@ -149,13 +200,32 @@ function pickFor(
   banned: ReadonlySet<string>,
   rand: () => number,
   avoid?: { video: string, from: number },
+  prev?: Cut | null,
 ): Cut | null {
   const slot = input.slots[index]
   const target = input.targets[index]
-  const clips = input.clips
+  // A split-screen panel wants a portrait clip, when there are any.
+  const portrait = slot.panels ? input.clips.filter(c => c.portrait) : []
+  const clips = portrait.length ? portrait : input.clips
   const poolSize = clips.length
-  const dur = slot.end - slot.start
-  const options = target?.options ?? []
+  // Under a speed ramp the fit works in warped time: the targets and the
+  // slot's end as the clip's clock sees them, so its strokes still land on the beat.
+  const ramp = slot.ramp
+  const warped: Slot = ramp ? { ...slot, end: slot.start + integral(ramp, slot.start, slot.end) } : slot
+  const stretch = (warped.end - warped.start) / Math.max(1e-6, slot.end - slot.start)
+  const options = (target?.options ?? []).map(o => (ramp ? { ...o, times: onBeatTargets(ramp, slot.start, o.times), period: o.period * stretch } : o))
+  const dur = warped.end - warped.start
+  const prefs = input.prefs
+  const keyOf = (id: string) => input.keyOf?.(id) ?? id
+  // Match cuts: where the cut before leaves its stroke (and its colour).
+  const match = input.match ?? 0
+  let leaving: { pos: number, dir: number } | null = null
+  if (match > 0 && prev && slot.lane === undefined && prev.lane === undefined && !slot.panels && !prev.panels && Math.abs(prev.end - slot.start) < 0.02) {
+    const pc = clipById(input.clips, prev.video)
+    if (pc)
+      leaving = phaseAt(pc, prev.from + sourceSpan(prev))
+  }
+  const prevColor = leaving && prev ? input.colorOf?.(prev.video) : null
 
   for (const strict of [true, false]) {
     // Shortlist runs by a quick estimate.
@@ -168,10 +238,10 @@ function pickFor(
         let est = Infinity
         if (options.length) {
           for (const opt of options)
-            est = Math.min(est, estimateRun(clip, run, slot, opt, input.fit))
+            est = Math.min(est, estimateRun(clip, run, warped, opt, input.fit))
         }
         else {
-          est = estimateRun(clip, run, slot, null, input.fit)
+          est = estimateRun(clip, run, warped, null, input.fit)
         }
         short.push({ clip, run, score: est + variety + rand() * JITTER, variety })
       }
@@ -179,7 +249,7 @@ function pickFor(
     short.sort((a, b) => a.score - b.score)
     short.length = Math.min(short.length, SHORTLIST)
 
-    let best: Pick | null = null
+    const cands: { cut: Cut, total: number, taste: number }[] = []
     for (const { clip, run, variety } of short) {
       const len = run.to - run.from + 1
       const step = Math.max(1, Math.ceil(len / STARTS_PER_RUN))
@@ -188,13 +258,13 @@ function pickFor(
         const fits: Fit[] = []
         if (options.length) {
           options.forEach((opt, k) => {
-            const f = fitStroke(clip, j, slot, opt, k, input.fit)
+            const f = fitStroke(clip, j, warped, opt, k, input.fit)
             if (f)
               fits.push(f)
           })
         }
         else {
-          const f = fitHeld(clip, j, slot)
+          const f = fitHeld(clip, j, warped, input.fit)
           if (f)
             fits.push(f)
         }
@@ -202,19 +272,35 @@ function pickFor(
           const to = f.from + dur * f.rate
           if (avoid && avoid.video === clip.id && Math.abs(avoid.from - f.from) < dur * f.rate)
             continue
+          if (prefs && isBanned(prefs, keyOf(clip.id), f.from, to))
+            continue
           let total = f.cost + variety + rand() * JITTER
+          let taste = f.taste
+          if (prefs)
+            taste += prefCost(prefs, keyOf(clip.id), f.from, to)
+          if (leaving)
+            taste += match * (W_MATCH * matchCost(leaving, phaseAt(clip, f.from)) + (prevColor ? W_COLOR * colorCost(prevColor, input.colorOf?.(clip.id)) : 0))
           if (overlaps(st, clip.id, f.from, to)) {
             if (strict)
               continue
             total += REUSE_COST
           }
-          if (!best || total < best.total)
-            best = { cut: cutOf(slot, clip, f), total }
+          cands.push({ cut: cutOf(slot, clip, f), total, taste })
         }
       }
     }
-    if (best)
-      return best.cut
+    if (cands.length) {
+      // The best beat fit, then taste among those about as good.
+      const floor = Math.min(...cands.map(c => c.total))
+      let best: Pick | null = null
+      for (const c of cands) {
+        if (c.total > floor + (input.tasteSlack ?? TASTE_SLACK))
+          continue
+        if (!best || c.total + c.taste < best.total)
+          best = { cut: c.cut, total: c.total + c.taste }
+      }
+      return best!.cut
+    }
   }
   return fallback(index, input, st, banned, rand)
 }
@@ -245,6 +331,8 @@ function fallback(index: number, input: PlanInput, st: State, banned: ReadonlySe
     ratio: 0,
     spm: 0,
     error: 0,
+    ...(slot.lane !== undefined ? { lane: slot.lane } : {}),
+    ...(slot.panels ? { panel: slot.panel, panels: slot.panels } : {}),
   }
 }
 
@@ -269,11 +357,13 @@ function lockedBySlot(input: PlanInput): (Cut | null)[] {
     if (!k.locked)
       continue
     // The slot starting where it did (on its deck); of several, the one ending where it did.
-    const same = input.slots.map((s, i) => ({ s, i })).filter(({ s }) => Math.abs(s.start - k.start) < 0.06 && s.lane === k.lane)
+    const same = input.slots.map((s, i) => ({ s, i })).filter(({ s }) => Math.abs(s.start - k.start) < 0.06 && s.lane === k.lane && s.panel === k.panel)
     const hit = same.find(({ s }) => Math.abs(s.end - k.end) < 0.06) ?? same[0]
     if (hit && !out[hit.i]) {
       const s = hit.s
-      out[hit.i] = { ...k, start: s.start, end: s.end, bars: s.bars }
+      // Its clip piece stays; a ramp there now is left off (it would move its strokes off the beat).
+      const { ramp: _r, ...rest } = k
+      out[hit.i] = { ...rest, start: s.start, end: s.end, bars: s.bars }
     }
   }
   return out
@@ -291,7 +381,7 @@ export function plan(input: PlanInput): Cut[] {
   for (let i = 0; i < input.slots.length; i++) {
     if (cuts[i])
       continue
-    const c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand)
+    const c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand, undefined, cuts[i - 1])
     if (c) {
       cuts[i] = c
       remember(st, c, i)
@@ -305,7 +395,7 @@ export function plan(input: PlanInput): Cut[] {
  * Null when there's nothing else that fits.
  */
 export function repick(input: PlanInput, cuts: readonly Cut[], index: number, attempt: number): Cut | null {
-  const slotOf = (c: Cut) => input.slots.findIndex(s => Math.abs(s.start - c.start) < 0.06 && Math.abs(s.end - c.end) < 0.06 && s.lane === c.lane)
+  const slotOf = (c: Cut) => input.slots.findIndex(s => Math.abs(s.start - c.start) < 0.06 && Math.abs(s.end - c.end) < 0.06 && s.lane === c.lane && s.panel === c.panel)
   const slotIndex = slotOf(cuts[index])
   if (slotIndex < 0)
     return null
@@ -317,6 +407,6 @@ export function repick(input: PlanInput, cuts: readonly Cut[], index: number, at
   })
   const banned = bannedAround(cuts, index, input.repeatAfter)
   const current = cuts[index]
-  const c = pickFor(slotIndex, input, st, banned, rand, { video: current.video, from: current.from })
+  const c = pickFor(slotIndex, input, st, banned, rand, { video: current.video, from: current.from }, cuts[index - 1])
   return c ? { ...c, locked: current.locked } : null
 }

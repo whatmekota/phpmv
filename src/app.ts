@@ -4,20 +4,26 @@ import type { Cut } from './planner'
 import type { Project, Settings } from './project'
 import type { Action, ClipProfile } from './strokes'
 import type { Target } from './targets'
+import type { Prefs } from './taste'
+import type { Caption } from './captions'
 import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
 import type { Cue } from './fx'
-import { downbeats, laneRunSlots, placeCuts } from './cuts'
+import { downbeats, laneRunSlots, panelsFor, placeCuts, splitSlots } from './cuts'
+import { songFacts } from './facts'
+import { buildUps, clipRamp, speedRamp } from './ramps'
+import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack } from './taste'
+import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops } from './captions'
 import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
-import { plan, repick } from './planner'
+import { plan, repick, sourceSpan } from './planner'
 import { filterPool, needsSize } from './pool'
 import { DEFAULT_SETTINGS, parseProjects, projectSignature, readSettings, upsert } from './project'
 import { PRESETS } from './rules'
 import { newSeed, rng } from './rng'
 import { analysisFromScript, beatStrokes, chooseBeats } from './scriptBeats'
 import { funscript, stitch } from './stitch'
-import { cleanActions, profileClip, strokesOf } from './strokes'
+import { cleanActions, median, profileClip, strokesOf } from './strokes'
 import { targetsFor } from './targets'
 
 /**
@@ -54,6 +60,8 @@ export interface AppState {
   shots: Cut[]
   /** The cuts as shown, each with its deck. */
   cuts: Cut[]
+  /** Words on the beats. */
+  captions: Caption[]
   seed: number
   /** The planned cut (shot) picked in the timeline, or -1. */
   selected: number
@@ -67,6 +75,18 @@ export interface AppState {
 }
 
 export type App = ReturnType<typeof createApp>
+
+/** The beat period around t, seconds (the median spacing of the beats nearby). */
+function localBeat(a: MusicAnalysis, t: number): number {
+  const b = a.beats
+  let i = b.findIndex(x => x >= t)
+  if (i < 0)
+    i = b.length - 1
+  const d: number[] = []
+  for (let k = Math.max(1, i - 4); k <= Math.min(b.length - 1, i + 4); k++)
+    d.push(b[k] - b[k - 1])
+  return d.length ? median(d) : a.bpm > 0 ? 60 / a.bpm : 0.5
+}
 
 /** Run `fn` over `items`, `n` at a time. */
 async function eachLimit<T>(items: readonly T[], n: number, fn: (item: T) => Promise<void>, progress?: (done: number) => void): Promise<void> {
@@ -103,6 +123,7 @@ export function createApp(ctx: PluginContext) {
     beatsFrom: null,
     shots: [],
     cuts: [],
+    captions: [],
     seed: newSeed(),
     selected: -1,
     busy: null,
@@ -142,10 +163,25 @@ export function createApp(ctx: PluginContext) {
   let generation = 0
   /** What the open project was when last saved or opened (projectSignature). */
   let savedSig: string | null = null
+  /** The pool's stroke speed range (taste.speedRange), for clip intensity. */
+  let range = { lo: Math.log(150), hi: Math.log(900) }
+  /** Average colours of clips (match cuts), by library id; null when unreadable. */
+  const colors = new Map<string, number[] | null>()
+  /** Fingerprints by library id (likes and bans are kept by them). */
+  const fps = new Map<string, string>()
+  let prefs: Prefs = NO_PREFS
 
   // ─── Saved bits ──────────────────────────────────────────────────────────
   const ready = (async () => {
     st.settings = readSettings(await ctx.storage.get('settings'))
+    prefs = readPrefs(await ctx.storage.get('prefs'))
+    const col = await ctx.storage.get<Record<string, number[]>>('colors')
+    if (col && typeof col === 'object') {
+      for (const [k, v] of Object.entries(col)) {
+        if (Array.isArray(v) && v.length === 3)
+          colors.set(k, v)
+      }
+    }
     const bad = await ctx.storage.get<string[]>('unplayable')
     if (Array.isArray(bad))
       bad.forEach(id => typeof id === 'string' && unplayable.add(id))
@@ -299,9 +335,102 @@ export function createApp(ctx: PluginContext) {
         profiles.set(v.id, actions ? profileClip(v.id, actions, v.durationS) : null)
       }, done => setBusy('Reading the clips’ scripts…', done / todo.length))
     }
-    const out = list.map(v => profiles.get(v.id)).filter((p): p is ClipProfile => !!p && p.runs.length > 0)
+    // The clips' shapes, for split screen: read the sizes not known yet (a few hundred at most).
+    if (s.rules.split !== 'off') {
+      const unknownShape = list.filter(v => !(sizes.get(v.id)?.width ?? v.width)).filter(v => !sizes.has(v.id)).slice(0, 200)
+      if (unknownShape.length) {
+        setBusy('Reading picture sizes…', 0)
+        await eachLimit(unknownShape, 4, async (v) => {
+          const m = await ctx.library.media(v.id)
+          sizes.set(v.id, { width: m?.width ?? null, height: m?.height ?? null })
+        }, done => setBusy('Reading picture sizes…', done / unknownShape.length))
+      }
+    }
+    const out: ClipProfile[] = []
+    for (const v of list) {
+      const p = profiles.get(v.id)
+      if (!p || !p.runs.length)
+        continue
+      const w = sizes.get(v.id)?.width ?? v.width
+      const h = sizes.get(v.id)?.height ?? v.height
+      p.portrait = !!w && !!h && h > w
+      out.push(p)
+    }
     st.poolUsable = out.length
     return out
+  }
+
+  // ─── Colours, for match cuts ─────────────────────────────────────────────
+  /** A picture's average colour, from its thumbnail. */
+  async function averageColor(url: string): Promise<number[] | null> {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.src = url
+    try {
+      await img.decode()
+      const c = document.createElement('canvas')
+      c.width = 8
+      c.height = 8
+      const g = c.getContext('2d', { willReadFrequently: true })
+      if (!g)
+        return null
+      g.drawImage(img, 0, 0, 8, 8)
+      const d = g.getImageData(0, 0, 8, 8).data
+      const sum = [0, 0, 0]
+      for (let i = 0; i < d.length; i += 4) {
+        sum[0] += d[i]
+        sum[1] += d[i + 1]
+        sum[2] += d[i + 2]
+      }
+      return sum.map(x => Math.round(x / 64))
+    }
+    catch {
+      return null
+    }
+  }
+
+  /** Colours for the pool's clips not known yet, while there's time (a few seconds), for a pool small enough. */
+  async function loadColors(pool: readonly ClipProfile[]) {
+    if (pool.length > 150)
+      return
+    const todo = pool.filter(c => !colors.has(c.id))
+    if (!todo.length)
+      return
+    const until = performance.now() + 4000
+    setBusy('Looking at the clips’ colours…', 0)
+    let done = 0
+    await eachLimit(todo, 4, async (c) => {
+      if (performance.now() > until)
+        return
+      const url = await ctx.library.thumbnail(c.id)
+      const rgb = url ? await averageColor(url) : null
+      colors.set(c.id, rgb)
+    }, () => setBusy('Looking at the clips’ colours…', ++done / todo.length))
+    void ctx.storage.set('colors', Object.fromEntries([...colors].filter(([, v]) => v))).catch(() => {})
+  }
+
+  // ─── Likes and bans, kept by the video's fingerprint ──────────────────────
+  async function keyFor(id: string): Promise<string> {
+    if (!fps.has(id))
+      fps.set(id, await ctx.library.fingerprint(id).catch(() => null) ?? id)
+    return fps.get(id)!
+  }
+
+  async function loadKeys(pool: readonly ClipProfile[]) {
+    if (!prefs.likes.length && !prefs.bans.length)
+      return
+    const todo = pool.filter(c => !fps.has(c.id))
+    if (!todo.length)
+      return
+    setBusy('Matching your likes and bans…', 0)
+    let done = 0
+    await eachLimit(todo, 6, async (c) => {
+      await keyFor(c.id)
+    }, () => setBusy('Matching your likes and bans…', ++done / todo.length))
+  }
+
+  function savePrefs() {
+    void ctx.storage.set('prefs', prefs).catch(() => {})
   }
 
   // ─── Planning ────────────────────────────────────────────────────────────
@@ -320,20 +449,62 @@ export function createApp(ctx: PluginContext) {
     // The device's strokes are the targets: the music's script as made, or
     // the PMV's read as beats (short flicks skipped, off-beats folded).
     const refStrokes = !ref ? null : s.mode === 'revideo' ? beatStrokes(ref, s.skip) : strokesOf(ref, { minAmp: 6 })
-    display = placeCuts(a, r)
-    const runs = laneRunSlots(a, display, r)
-    slots = [...display.filter(d => !d.flash), ...runs].sort((x, y) => x.start - y.start || (x.lane ?? -1) - (y.lane ?? -1))
-    targets = targetsFor(slots, refStrokes, r)
     clips = await loadPool(seed)
     if (!clips.length)
       throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
+    // Split screen when the pool's clips are portrait.
+    const panels = panelsFor(r.split, clips.filter(c => c.portrait).length, clips.length)
+    display = splitSlots(placeCuts(a, r), panels, r.splitIntense, r.intenseFrom)
+    const runs = laneRunSlots(a, display, r)
+    slots = [...display.filter(d => !d.flash), ...runs].sort((x, y) => x.start - y.start || (x.lane ?? -1) - (y.lane ?? -1) || (x.panel ?? -1) - (y.panel ?? -1))
+    targets = targetsFor(slots, refStrokes, r)
+    // How hard each clip should go, and the speed ramps into the drops.
+    const facts = songFacts(a)
+    const beat = a.bpm > 0 ? 60 / a.bpm : 0.5
+    const want = intensityTargets(slots, facts, beat)
+    const global = speedRamp(facts, t => localBeat(a, t), r.ramps)
+    const ups = buildUps(facts, t => localBeat(a, t), r.ramps, r.nudge)
+    slots.forEach((x, i) => {
+      x.want = want[i]
+      const ramp = global.length ? clipRamp(global, x.start, x.end) : undefined
+      // A held shot into a drop slows too (it has no beat to keep).
+      if (ramp)
+        x.ramp = ramp
+      else
+        delete x.ramp
+      const mid = (x.start + x.end) / 2
+      const up = ups.find(u => mid >= u.start && mid < u.end)
+      if (up && !x.inGap)
+        x.lean = up.lean
+      else
+        delete x.lean
+    })
+    range = speedRange(clips)
+    if (r.match > 0)
+      await loadColors(clips)
+    await loadKeys(clips)
   }
 
   function planInput(seed: number, keep?: Cut[]) {
     const r = st.settings.rules
     // Runs on several decks play at once: none of them may share a video.
     const flash = slots.some(x => x.lane !== undefined)
-    return { slots, targets, clips, seed, fit: { maxNudge: r.nudge }, keep, repeatAfter: flash ? Math.max(r.repeatAfter, r.decks - 1) : r.repeatAfter }
+    // Split screen: the panels together, and the next cut's, all different videos.
+    const panels = slots.reduce((m, x) => Math.max(m, x.panels ?? 1), 1)
+    return {
+      slots,
+      targets,
+      clips,
+      seed,
+      fit: { maxNudge: r.nudge, intensity: { weight: r.intensity, ...range } },
+      keep,
+      repeatAfter: Math.max(r.repeatAfter, flash ? r.decks - 1 : 1, panels > 1 ? 2 * panels - 1 : 1),
+      match: r.match,
+      tasteSlack: tasteSlack(Math.max(r.intensity, r.match)),
+      colorOf: (id: string) => colors.get(id),
+      prefs,
+      keyOf: (id: string) => fps.get(id) ?? id,
+    }
   }
 
   async function run(what: string, fn: (gen: number) => Promise<void>) {
@@ -362,8 +533,24 @@ export function createApp(ctx: PluginContext) {
       st.selected = -1
     player.setCuts(st.cuts)
     scheduleTransitions()
+    showCaptions()
     if (ext?.active && st.settings.device === 'clips')
       refollow()
+    changed()
+  }
+
+  // ─── Captions ────────────────────────────────────────────────────────────
+  function showCaptions() {
+    const beats = st.analysis?.beats ?? []
+    const starts = [...new Set(st.cuts.map(c => c.start))].sort((a, b) => a - b)
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    player.setCaptions(st.captions.map(c => ({ c, end: captionEnd(c, beats, starts) })), st.settings.fx.reduceFlashing || reduced)
+  }
+  let captionSeq = 0
+  const captionId = () => `${Date.now().toString(36)}${(captionSeq++).toString(36)}`
+  function setCaptions(list: Caption[]) {
+    st.captions = [...list].sort((a, b) => a.at - b.at)
+    showCaptions()
     changed()
   }
 
@@ -583,6 +770,7 @@ export function createApp(ctx: PluginContext) {
         app.stop()
         st.shots = []
         st.cuts = []
+        st.captions = []
         st.selected = -1
         st.project = null
         st.analysis = null
@@ -590,8 +778,10 @@ export function createApp(ctx: PluginContext) {
         player.unload()
         void loadPlayer().catch(() => {})
       }
-      if (patch.fx)
+      if (patch.fx) {
         scheduleTransitions()
+        showCaptions()
+      }
       if (st.settings.device !== before.device) {
         musicActions = null
         if (ext?.active)
@@ -613,6 +803,7 @@ export function createApp(ctx: PluginContext) {
       if (!want) {
         st.shots = []
         st.cuts = []
+        st.captions = []
         st.selected = -1
         st.project = null
       }
@@ -635,6 +826,7 @@ export function createApp(ctx: PluginContext) {
       st.pmv = id
       st.shots = []
       st.cuts = []
+      st.captions = []
       st.selected = -1
       st.project = null
       st.analysis = null
@@ -750,7 +942,7 @@ export function createApp(ctx: PluginContext) {
     },
 
     /** There are cuts not saved as they are (a new plan, a swap, a lock, other settings). */
-    dirty: () => st.shots.length > 0 && projectSignature(st.settings, st.seed, st.shots) !== savedSig,
+    dirty: () => st.shots.length > 0 && projectSignature(st.settings, st.seed, st.shots, st.captions) !== savedSig,
 
     /** Save the plan: over the open project, or as a new one. */
     async saveProject(name: string, asNew = false) {
@@ -770,10 +962,11 @@ export function createApp(ctx: PluginContext) {
         duration: player.state().duration || st.cuts[st.cuts.length - 1].end,
         shots: st.shots,
         cuts: st.cuts,
+        captions: st.captions,
       }
       await ctx.storage.set('projects', upsert(list, p))
       st.project = { id: p.id, name: p.name }
-      savedSig = projectSignature(st.settings, st.seed, st.shots)
+      savedSig = projectSignature(st.settings, st.seed, st.shots, st.captions)
       ctx.ui.toast(`Saved “${p.name}”`, { tone: 'success' })
       changed()
     },
@@ -807,6 +1000,7 @@ export function createApp(ctx: PluginContext) {
       st.seed = p.seed
       st.project = { id: p.id, name: p.name }
       st.selected = -1
+      st.captions = p.captions
       clips = []
       display = []
       repicks.clear()
@@ -844,7 +1038,62 @@ export function createApp(ctx: PluginContext) {
         }
         player.setCuts(st.cuts)
       }
-      savedSig = projectSignature(st.settings, st.seed, st.shots)
+      savedSig = projectSignature(st.settings, st.seed, st.shots, st.captions)
+      changed()
+    },
+
+    // ─── Captions ──────────────────────────────────────────────────────────
+    /** Add a caption at `at` (song seconds); returns its id. */
+    addCaption(at: number, text = 'YES', patch: Partial<Caption> = {}): string {
+      const c: Caption = { ...CAPTION_DEFAULTS, id: captionId(), at: Math.max(0, at), text, ...patch }
+      setCaptions([...st.captions, c])
+      return c.id
+    },
+    updateCaption(id: string, patch: Partial<Caption>) {
+      setCaptions(st.captions.map(c => (c.id === id ? { ...c, ...patch, id } : c)))
+    },
+    removeCaption(id: string) {
+      setCaptions(st.captions.filter(c => c.id !== id))
+    },
+    /** A caption on every drop without one. Returns how many were added. */
+    captionDrops(text = 'DROP'): number {
+      if (!st.analysis)
+        return 0
+      const before = st.captions.length
+      setCaptions(captionsOnDrops(songFacts(st.analysis).drops, st.captions, text, () => captionId()))
+      return st.captions.length - before
+    },
+
+    // ─── Likes and bans ────────────────────────────────────────────────────
+    prefs: () => prefs,
+    /** More like this: the planned cut i's video, and that piece of it, come up more in later plans. */
+    async like(i: number) {
+      const c = st.shots[i]
+      if (!c)
+        return
+      prefs = { ...prefs, likes: addPref(prefs.likes, { key: await keyFor(c.video), from: c.from, to: c.from + sourceSpan(c), title: titles.get(c.video) ?? c.video }) }
+      savePrefs()
+      ctx.ui.toast('More like this, from now on', { tone: 'success', detail: titles.get(c.video) })
+      changed()
+    },
+    /** Never this bit: that piece of the video is left out from now on, and this cut gets another clip. */
+    async ban(i: number) {
+      const c = st.shots[i]
+      if (!c)
+        return
+      prefs = { ...prefs, bans: addPref(prefs.bans, { key: await keyFor(c.video), from: c.from, to: c.from + sourceSpan(c), title: titles.get(c.video) ?? c.video }) }
+      savePrefs()
+      changed()
+      await app.another(i)
+    },
+    removePref(kind: 'likes' | 'bans', index: number) {
+      prefs = { ...prefs, [kind]: prefs[kind].filter((_, k) => k !== index) }
+      savePrefs()
+      changed()
+    },
+    clearPrefs(kind: 'likes' | 'bans') {
+      prefs = { ...prefs, [kind]: [] }
+      savePrefs()
       changed()
     },
 
@@ -861,6 +1110,7 @@ export function createApp(ctx: PluginContext) {
       analysisKey = ''
       st.shots = []
       st.cuts = []
+      st.captions = []
       st.selected = -1
       st.project = null
       player.unload()

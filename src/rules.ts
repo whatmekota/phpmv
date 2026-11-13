@@ -45,6 +45,16 @@ export interface Rules {
   double: boolean
   /** A video may come back after this many cuts (1: never twice in a row). */
   repeatAfter: number
+  /** How much a clip's own intensity (stroke speed) should follow the music's, 0-1. */
+  intensity: number
+  /** How much a cut should join the one before (stroke phase, colour), 0-1. */
+  match: number
+  /** Speed ramps: slower into a drop, a little faster through the build-up. */
+  ramps: 'off' | 'subtle' | 'strong'
+  /** Portrait clips side by side to fill the frame: by the pool's shape, 2 or 3 at a time, or never. */
+  split: 'off' | 'auto' | '2' | '3'
+  /** Split screen only where the music is intense. */
+  splitIntense: boolean
 }
 
 export type PresetId = 'calm' | 'normal' | 'frantic' | 'kick' | 'beat' | 'beat2'
@@ -70,6 +80,11 @@ const BASE: Rules = {
   half: true,
   double: true,
   repeatAfter: 1,
+  intensity: 0.5,
+  match: 0.5,
+  ramps: 'off',
+  split: 'auto',
+  splitIntense: false,
 }
 
 export const PRESETS: Record<PresetId, Rules> = {
@@ -77,7 +92,7 @@ export const PRESETS: Record<PresetId, Rules> = {
   normal: { ...BASE },
   frantic: { ...BASE, calmBeats: 8, midBeats: 4, intenseBeats: 2, calmBelow: 0.5, intenseFrom: 0.78, minCutS: 0.9 },
   // Long cuts in breakdowns, a clip change on every kick once the drop is in.
-  kick: { ...BASE, intenseFrom: 0.6, flash: 'intense', minCutS: 0.25 },
+  kick: { ...BASE, intenseFrom: 0.6, flash: 'intense', minCutS: 0.25, ramps: 'subtle' },
   beat: { ...BASE, flash: 'always', minCutS: 0.25 },
   beat2: { ...BASE, flash: 'always', flashBeats: 2, minCutS: 0.25 },
 }
@@ -120,6 +135,11 @@ export function readRules(x: unknown, base: Rules = PRESETS.normal): Rules {
     half: bool(o.half, base.half),
     double: bool(o.double, base.double),
     repeatAfter: Math.round(num(o.repeatAfter, base.repeatAfter, 1, 8)),
+    intensity: num(o.intensity, base.intensity, 0, 1),
+    match: num(o.match, base.match, 0, 1),
+    ramps: oneOf(o.ramps, ['off', 'subtle', 'strong'] as const, base.ramps),
+    split: oneOf(o.split, ['off', 'auto', '2', '3'] as const, base.split),
+    splitIntense: bool(o.splitIntense, base.splitIntense),
   }
   if (r.maxBeats < r.minBeats)
     r.maxBeats = r.minBeats
