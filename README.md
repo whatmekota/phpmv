@@ -45,7 +45,7 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 - **Pace**: Calm (2–4 bars a cut), Normal (1–4, by loudness, the default), Frantic (half a bar to 2), **Every kick in the drops** (flash cuts in intense steady parts, long cuts and held shots in breakdowns), **Every beat** or **Every 2 beats** (wherever the beat is steady).
 - **Cut rules** (Advanced, under Pace, in groups) set every part of that by hand: lengths when calm, in between and intense, where those start, shortest and longest cut, bar lines or any beat, landing on the stroke, the drop, breaks, flash cuts (on beats or stroke bottoms), speed nudge (±15% by default), half and double time, how soon a video comes back, fresh pieces against repeats. Changing any makes the pace Custom.
 - **Flash cuts**: a few clips play at once and take turns on top every beat or two, each lined up so its strokes bottom out on the beat; a clip changes only while it's hidden. Where your device strokes slower than that, the change comes on every stroke bottom, never mid-stroke. The timeline shows a row per clip.
-- **Transitions**: an effect as a cut lands (flash, zoom punch, shake, RGB split, whip blur, quick crossfade, strobe), on every cut, bar lines, the drop or by chance. Flashes are held to 3 a second; **Reduce flashing** leaves out flashes, strobes and shakes.
+- **Transitions**: an effect as a cut lands (flash, zoom punch, shake, RGB split, whip blur, quick crossfade, strobe), on every cut, bar lines, the drop or by chance. **Advanced: effects** has each one's Strength and its Length in ms. Flashes are held to 3 a second; **Reduce flashing** leaves out flashes, strobes and shakes.
 - **Skip strokes shorter than** (Re-video): a stroke travelling less than this share of the range isn't a beat.
 - **Your device**: the music's script (Make) or the PMV's own (Re-video); or **Follows the clips**, the clips' own scripts stitched together, so the device does what the picture does.
 - **Fill the frame** crops the clips to the picture; off, they show whole.
@@ -84,7 +84,7 @@ Then the cuts are put right by what else is known. A cut lands right on every dr
 ## Limits
 
 - Plays inside playhound only: nothing is rendered to a video file.
-- Clips that stream as HLS (from some library sources) are skipped, as are clips that won't play; they're left out of later plans.
+- Clips that stream as HLS (from some library sources) are skipped, as are clips that won't play; a clip that can't be decoded is left out of later plans (**Try them again**, in the Clips step, forgets which), one that only failed to load is tried again next time.
 - Picking a clip's piece needs its stroke script (L0); other axes aren't used for choosing. "Follows the clips" stitches the stroke axis only.
 - A pool over 400 clips is sampled (differently for each seed).
 

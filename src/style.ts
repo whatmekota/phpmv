@@ -109,8 +109,14 @@ export const CSS = `
 .phpmv-seg button.phpmv-on { background: var(--accent); color: var(--accent-contrast, #fff); }
 .phpmv-step > .phpmv-seg, .phpmv-field > .phpmv-seg { align-self: flex-start; }
 .phpmv-modes .phpmv-seg button { height: 30px; padding: 0 16px; }
-.phpmv-fx { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 64px; gap: 6px; align-items: center; }
-.phpmv-ms { width: 64px; }
+/* An effect: its name, then its strength and its length, each labelled; the two wrap when the panel is narrow. */
+.phpmv-fx { display: flex; flex-direction: column; gap: 2px; }
+.phpmv-fx-set { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: center; padding-left: 22px; }
+.phpmv-fx-off { opacity: .55; }
+.phpmv-fx-part { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+.phpmv-fx-strength { flex: 1 1 170px; }
+.phpmv-fx-part .phpmv-val { min-width: 34px; }
+.phpmv-ms { width: 64px; height: 26px; }
 
 /* Controls */
 .phpmv-row { display: flex; gap: 6px; align-items: center; }
@@ -315,8 +321,6 @@ export const CSS = `
 .phpmv-phone .phpmv-tl-tools { flex-wrap: wrap; }
 .phpmv-phone .phpmv-tl-hint { flex-basis: 100%; text-align: left; white-space: normal; }
 .phpmv-phone .phpmv-player { min-height: 0; }
-.phpmv-phone .phpmv-fx { grid-template-columns: minmax(0, 1fr) 64px; }
-.phpmv-phone .phpmv-fx > .phpmv-check { grid-column: 1 / -1; }
 .phpmv-phone .phpmv-capedit .phpmv-row { flex-wrap: wrap; }
 .phpmv-phone .phpmv-insp-meta { white-space: normal; }
 @media (prefers-reduced-motion: reduce) {

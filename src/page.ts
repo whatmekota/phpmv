@@ -688,9 +688,16 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const setOne = (k: FxKind, patch: Partial<Transitions['fx'][FxKind]>) => setFx({ fx: { ...settings().fx.fx, [k]: { ...settings().fx.fx[k], ...patch } } })
     const fxRows = FX_KINDS.map((k) => {
       const f = t.fx[k]
-      const strength = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(f.strength * 100)), 'class': 'phpmv-range', 'aria-label': `${FX_NAMES[k]} strength`, 'onchange': () => setOne(k, { strength: Number(strength.value) / 100 }) })
+      // Two things to set per effect, each named: how strong, and for how long.
+      const strengthVal = h('span', { class: 'phpmv-num phpmv-val' }, `${Math.round(f.strength * 100)}%`)
+      const strength = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(f.strength * 100)), 'class': 'phpmv-range', 'aria-label': `${FX_NAMES[k]} strength`, 'oninput': () => {
+        strengthVal.textContent = `${strength.value}%`
+      }, 'onchange': () => setOne(k, { strength: Number(strength.value) / 100 }) })
       const ms = h('input', { 'type': 'number', 'min': '50', 'max': '400', 'step': '10', 'value': String(f.ms), 'class': 'phpmv-input phpmv-ms', 'aria-label': `${FX_NAMES[k]} length, ms`, 'onchange': () => setOne(k, { ms: Number(ms.value) || 150 }) })
-      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v })), strength, ms)
+      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v })),
+        h('div', { class: f.on ? 'phpmv-fx-set' : 'phpmv-fx-set phpmv-fx-off' },
+          h('label', { class: 'phpmv-fx-part phpmv-fx-strength', title: 'How strong the effect is' }, h('span', { class: 'phpmv-label' }, 'Strength'), strength, strengthVal),
+          h('label', { class: 'phpmv-fx-part', title: 'How long the effect lasts, 50 to 400 ms' }, h('span', { class: 'phpmv-label' }, 'Length'), ms, h('span', { class: 'phpmv-label' }, 'ms'))))
     })
     const fxSeg = segmented<FxPresetId | 'custom'>(fxPreset, [
       { value: 'none', label: 'None' },
@@ -705,12 +712,16 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     let fxBase: FxPresetId = fxPreset === 'custom' ? 'none' : fxPreset
     if (fxPreset !== 'custom')
       fxBase = fxPreset
+    const chanceVal = h('span', { class: 'phpmv-num phpmv-val' }, `${Math.round(t.chance * 100)}%`)
+    const chance = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(t.chance * 100)), 'class': 'phpmv-range', 'aria-label': 'Chance', 'oninput': () => {
+      chanceVal.textContent = `${chance.value}%`
+    }, 'onchange': () => setFx({ chance: Number(chance.value) / 100 }) })
     const effects = h('details', { class: 'phpmv-more' }, h('summary', {}, 'Advanced: effects'),
-      h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-hint' }, 'Strength, and length in ms. Changing any makes them Custom.'),
+      h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-hint' }, 'How strong each effect is and how long it lasts. Changing any makes them Custom.'),
         h('button', { type: 'button', class: 'phpmv-btn phpmv-small', disabled: fxPreset !== 'custom', onclick: () => set({ fx: { ...FX_PRESETS[lastFx], reduceFlashing: settings().fx.reduceFlashing } }) }, 'Reset')),
       ...fxRows,
       field('On which cuts', segmented(t.when, [{ value: 'every', label: 'Every' }, { value: 'downbeat', label: 'Bar lines' }, { value: 'drop', label: 'The drop', title: 'The first cut after a break' }, { value: 'chance', label: 'By chance' }], v => setFx({ when: v }), 'On which cuts')),
-      t.when === 'chance' ? field('Chance', h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(t.chance * 100)), 'class': 'phpmv-range', 'aria-label': 'Chance', 'onchange': (e: Event) => setFx({ chance: Number((e.target as HTMLInputElement).value) / 100 }) })) : null,
+      t.when === 'chance' ? field('Chance', h('div', { class: 'phpmv-row' }, chance, chanceVal)) : null,
       check(t.mix, 'Mix: one random effect per cut (else all together)', v => setFx({ mix: v })),
       check(t.followMusic, 'Stronger when the music is louder', v => setFx({ followMusic: v })),
       field('Flash colour', segmented(t.flashColor, [{ value: 'white', label: 'White' }, { value: 'accent', label: 'Accent' }], v => setFx({ flashColor: v }), 'Flash colour')))
