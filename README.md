@@ -1,26 +1,57 @@
 # phpmv
 
-**18+ only.** A PMV maker plugin for [playhound](https://github.com/whatmekota/playhound): PMVs made from the videos you already have scripts for, cut on the music's beats, played inside playhound with your device following.
+**18+ only.** A PMV maker plugin for [playhound](https://github.com/whatmekota/playhound). It makes PMVs from the videos you already have scripts for: cut on the music's beats, played inside playhound, with your device following.
 
-What other auto-PMV tools can't know, phpmv reads from your scripts: where the action is in every clip, and how fast it strokes. So every cut lands on a bar line, and every clip in it strokes at the song's tempo, with its strokes bottoming out on the beat.
+What other auto-PMV tools can't know, phpmv reads from your scripts: where the action is in every clip, and how fast it strokes. So every cut lands on a bar line, and every clip in it strokes at the song's tempo, its strokes bottoming out on the beat.
 
-Needs playhound **2.2.3** or newer (plugin API 4). On **2.2.4** (API 5) it also goes by the song's sections as playhound names them, lands cuts on the music script's own strokes, and loads a big pool faster; it looks for each of those and does without on 2.2.3. Not published: load it from this folder or install the zip by hand.
+> **It works best with steady scripts.** phpmv picks clips by their strokes: a stretch of a clip that strokes at one tempo, back to back, is something it can line up with the music. Scripts that are chaotic, jittery or full of tiny moves (a lot of hand-scripted action, vibration-style wiggles, irregular rhythm) give it little to work with: those clips get used rarely, or land visibly off the beat. Cock Hero and PMV-style scripts, rhythmic scenes and anything scripted to a beat work great. Build your pool from those (a tag, a folder or a playlist), and check the line over the timeline that sums up the plan ("100% on the beat · speed ±2% · …"): if much less than 90% is on the beat, the pool needs more steady clips.
 
-## Load it
+## Install
 
-```sh
-npm install
-npm run build        # dist/index.js and phpmv.zip
-```
+- **From the store**: **Settings → Plugins → Discover → PMV maker** (playhound 2.2.4 and newer). On 2.2.3, click **Add from GitHub** there first and paste `whatmekota/phpmv`.
+- **By hand**: download `phpmv-<version>.zip` from [Releases](https://github.com/whatmekota/phpmv/releases) and drop it on **Settings → Plugins**.
 
-In playhound: **Settings → Plugins → Load from folder…** and pick this folder (it runs `dist/index.js` and reloads when you build again), or drop `phpmv.zip` on that page. It asks for four permissions:
+Needs playhound **2.2.3** or newer. On **2.2.4** it also uses the song's sections as playhound names them (intro, build, drop, breakdown), lands cuts on the music script's own strokes, and loads a big pool much faster.
+
+It asks for four permissions:
 
 - **Read your library**: the clips, their scripts and thumbnails, and their pictures for its own player.
 - **Follow a video playing in another app**: playhound plays the device script to phpmv's clock, with your latency, offsets, intensity, edges and panic.
-- **Play videos**: for a cut's Source button, which plays that clip's video in playhound's player.
-- **Show its own page**: where it all happens. It opens from the left nav (**PMV**) or the command palette (**Make a PMV**).
+- **Play videos**: for a cut's **Source** button, which plays that clip's video in playhound's player.
+- **Show its own page**: where it all happens. Open it from the left nav (**PMV**) or the command palette (**Make a PMV**).
 
-## Using it
+## Your first PMV in a minute
+
+1. **Open PMV** from the left nav and stay on **Make**.
+2. **Song**: pick an audio file (or a video to take the sound from). playhound finds its beats: a few seconds a minute of music the first time, instant after. Check the tempo it shows. If your device should stroke faster or slower than the beat, change **Strokes per beat** (½ · 1 · 2).
+3. **Clips**: choose which scripted videos may appear, by tags, a playlist, a folder or stars, landscape or portrait. It shows how many match. **30 or more steady clips** make a good PMV; fewer still work, with more repeats.
+4. **Style**: leave the pace at **Normal** for a start. **Your device follows** the music's script by default.
+5. **Make PMV**, then **Play**.
+
+Then make it yours:
+
+- Not keen on a clip? Click its cut on the timeline → **Another clip**. Like one? **Lock** it.
+- **Reshuffle** (R) picks other clips for everything that isn't locked.
+- Try another **Pace**: Calm, Frantic, or **Every kick in the drops** for hard music.
+- **Transitions** add a flash, zoom punch, shake and more as a cut lands.
+- **Save project** to play it again later; **Save funscript** to keep the device script.
+
+**Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV.
+
+## Re-video an existing PMV
+
+Have a scripted PMV whose music and script you love, but you've seen the video a hundred times? Switch to **Re-video** and pick it from your library. phpmv keeps its sound and its script, and replaces the picture with your clips: cut on its beats, each clip matched to the script's speed at that moment. Your device plays the PMV's own script, as it always did. **Skip strokes shorter than** stops small flicks in its script from counting as beats.
+
+## Good to know
+
+- **Fast songs and your speed ceiling.** A 185 bpm song at one stroke a beat is 185 strokes a minute. If that's above your speed ceiling (150 by default), the song card says so and your device strokes at the fastest rate that fits. Raise the ceiling in playhound's Device settings, or pick ½ under **Strokes per beat**.
+- **A song heard at half or double speed?** **Beat detection** (Half · As found · Double) on the song card fixes it.
+- **Your device can follow the clips instead.** Under Style, **Your device follows → The clips** stitches the clips' own scripts together, so the device does what the picture does. This is where steady scripts matter most.
+- **Portrait clips** can be shown 2 or 3 side by side (**Advanced: cut rules → Split screen**).
+- **Everything is tweakable** under the **Advanced** sections: cut lengths, where cuts land, flash cuts, which clips come back, speed ramps, effects. Changing any makes the preset Custom.
+- It plays inside playhound only: nothing is rendered to a video file.
+
+## All of it, in detail
 
 ### Make
 
@@ -89,6 +120,17 @@ Then the cuts are put right by what else is known. A cut lands right on every dr
 - A pool over 400 clips is sampled (differently for each seed).
 
 ## Developing
+
+To run it from source:
+
+```sh
+npm install
+npm run build        # dist/index.js and phpmv.zip
+```
+
+In playhound, **Settings → Plugins → Load from folder…** and pick this folder (it runs `dist/index.js` and reloads when you build again), or drop `phpmv.zip` on that page.
+
+Tests and checks:
 
 ```sh
 npm test             # the planning: strokes, cut placement, fitting, variety, script beats, stitching
