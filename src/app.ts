@@ -8,7 +8,7 @@ import type { Prefs } from './taste'
 import type { Caption } from './captions'
 import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
 import type { Cue } from './fx'
-import { downbeats, laneRunSlots, panelsFor, placeCuts, splitSlots } from './cuts'
+import { downbeats, laneRunSlots, panelsFor, placeCuts, refineCuts, splitSlots } from './cuts'
 import { songFacts } from './facts'
 import { buildUps, clipRamp, speedRamp } from './ramps'
 import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack } from './taste'
@@ -494,12 +494,14 @@ export function createApp(ctx: PluginContext) {
       throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
     // Split screen when the pool's clips are portrait.
     const panels = panelsFor(r.split, clips.filter(c => c.portrait).length, clips.length)
-    display = splitSlots(placeCuts(a, r), panels, r.splitIntense, r.intenseFrom)
+    // The cuts by the music, then onto the drops and the device's stroke bottoms.
+    const facts = songFacts(a)
+    const placed = refineCuts(a, placeCuts(a, r), r, { bottoms: refStrokes?.map(x => x.start), drops: facts.drops })
+    display = splitSlots(placed, panels, r.splitIntense, r.intenseFrom)
     const runs = laneRunSlots(a, display, r)
     slots = [...display.filter(d => !d.flash), ...runs].sort((x, y) => x.start - y.start || (x.lane ?? -1) - (y.lane ?? -1) || (x.panel ?? -1) - (y.panel ?? -1))
     targets = targetsFor(slots, refStrokes, r)
     // How hard each clip should go, and the speed ramps into the drops.
-    const facts = songFacts(a)
     const beat = a.bpm > 0 ? 60 / a.bpm : 0.5
     const want = intensityTargets(slots, facts, beat)
     const global = speedRamp(facts, t => localBeat(a, t), r.ramps)
@@ -540,6 +542,7 @@ export function createApp(ctx: PluginContext) {
       keep,
       repeatAfter: Math.max(r.repeatAfter, flash ? r.decks - 1 : 1, panels > 1 ? 2 * panels - 1 : 1),
       match: r.match,
+      fresh: r.fresh,
       tasteSlack: tasteSlack(Math.max(r.intensity, r.match)),
       colorOf: (id: string) => colors.get(id),
       prefs,

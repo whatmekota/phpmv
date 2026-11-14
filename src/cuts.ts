@@ -54,7 +54,13 @@ export interface Slot {
   /** Split screen: this panel of `panels`, side by side; its clip should be portrait. */
   panel?: number
   panels?: number
+  /** Why the cut is where it is (refineCuts): a bar line, a beat, a drop, or a held shot where there's no beat. */
+  why?: CutWhy
+  /** It starts on one of the device's stroke bottoms. */
+  onStroke?: boolean
 }
+
+export type CutWhy = 'bar' | 'beat' | 'drop' | 'held'
 
 export const MAX_CUT_S = 9
 export const MIN_CUT_S = 0.35
@@ -583,4 +589,189 @@ export function laneRunSlots(a: MusicAnalysis, display: readonly Slot[], r: Rule
         out.push({ ...slotOf(a, intensity, cuts[c], cuts[c + 1], r.deckBars, false), lane })
     }
   }
+}
+
+export interface RefineOptions {
+  /** Where the device's strokes bottom out, song seconds, ascending (its script's; none when it follows the clips). */
+  bottoms?: readonly number[] | null
+  /** Where the beat comes back in after a breakdown (facts.songFacts). */
+  drops?: readonly number[]
+}
+
+/** A cut already this close to a stroke bottom is on it. */
+const ON_STROKE_S = 0.02
+
+/** Index of the value nearest `t` in an ascending list; -1 when empty. */
+function nearest(list: readonly number[], t: number): number {
+  if (!list.length)
+    return -1
+  let lo = 0
+  let hi = list.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (list[mid] <= t)
+      lo = mid
+    else
+      hi = mid
+  }
+  return Math.abs(list[hi] - t) < Math.abs(list[lo] - t) ? hi : lo
+}
+
+/**
+ * The cuts placed by the music, put right by what else is known:
+ *
+ * - a cut on every drop (where the beat comes back in after a breakdown):
+ *   the nearest cut moves there when it's within a beat or so, else the cut
+ *   it falls in is split there, so the picture changes as the drop hits and
+ *   not at the bar line the beat tracker happened to count;
+ * - flash cuts on the device's stroke bottoms (rules.flashOn): where it
+ *   strokes slower than the flash cuts would go (every other beat, say),
+ *   the clip changes on every bottom rather than on bottoms and tops alike;
+ * - every cut onto the device's nearest stroke bottom, when one is within
+ *   half a beat (rules.onStrokes): a beat tracker and a scripter rarely
+ *   agree to the frame, and a cut a moment off the stroke shows.
+ *
+ * Each slot also learns why it is where it is, for the page. Deterministic.
+ */
+export function refineCuts(a: MusicAnalysis, slots: readonly Slot[], r: Rules, o: RefineOptions = {}): Slot[] {
+  if (!slots.length)
+    return []
+  const intensity = beatIntensity(a)
+  const typical = a.bpm > 0 ? 60 / a.bpm : 0.5
+  const minLen = Math.max(0.25, Math.min(MIN_CUT_S, r.minCutS))
+  const bottoms = o.bottoms?.length ? o.bottoms : null
+  interface Seg { start: number, end: number, inGap: boolean, flash?: boolean, drop?: boolean, period: number }
+  let segs: Seg[] = slots.map(s => ({ start: s.start, end: s.end, inGap: s.inGap, period: s.beatPeriod || typical, ...(s.flash ? { flash: true } : {}) }))
+
+  // A cut on every drop.
+  if (r.drops) {
+    for (const d of o.drops ?? []) {
+      const at = segs.findIndex(s => Math.abs(s.start - d) <= 0.06)
+      if (at >= 0) {
+        segs[at].drop = true
+        continue
+      }
+      const i = segs.findIndex(s => d > s.start && d < s.end)
+      if (i < 0 || segs[i].flash)
+        continue
+      const s = segs[i]
+      const near = 1.5 * s.period
+      if (i > 0 && d - s.start <= near && s.end - d >= minLen && !segs[i - 1].flash) {
+        // Just after a cut: that cut waits for the drop.
+        segs[i - 1].end = d
+        s.start = d
+        s.drop = true
+      }
+      else if (i + 1 < segs.length && s.end - d <= near && d - s.start >= minLen && !segs[i + 1].flash) {
+        // Just before one: it comes early, on the drop.
+        s.end = d
+        segs[i + 1].start = d
+        segs[i + 1].drop = true
+      }
+      else if (d - s.start >= minLen && s.end - d >= minLen) {
+        segs.splice(i, 1, { ...s, end: d }, { ...s, start: d, drop: true })
+      }
+      // From the drop on there's a beat again, whatever the bar it fell in was.
+      const hit = segs.find(x => x.start === d)
+      if (hit?.inGap && a.beats.filter(t => t >= d - 1e-6 && t < hit.end - 1e-6).length >= 2)
+        hit.inGap = false
+    }
+  }
+
+  // Flash cuts on the device's stroke bottoms.
+  if (bottoms && r.flashOn === 'stroke') {
+    const out: Seg[] = []
+    for (let i = 0; i < segs.length;) {
+      if (!segs[i].flash) {
+        out.push(segs[i++])
+        continue
+      }
+      let j = i
+      while (j + 1 < segs.length && segs[j + 1].flash)
+        j++
+      const stretch = segs.slice(i, j + 1)
+      const R0 = stretch[0].start
+      const R1 = stretch[stretch.length - 1].end
+      i = j + 1
+      const inside = bottoms.filter(t => t >= R0 - ON_STROKE_S && t < R1 - minLen)
+      const gaps: number[] = []
+      for (let k = 1; k < inside.length; k++)
+        gaps.push(inside[k] - inside[k - 1])
+      const sp = median(gaps)
+      // How long a flash cut is here, as placed on the beats.
+      const cutLen = median(stretch.map(s => s.end - s.start))
+      if (inside.length < 4 || !(sp > 0)) {
+        out.push(...stretch)
+        continue
+      }
+      // Never faster than the beats would cut: every k-th bottom.
+      const every = Math.max(1, Math.round(cutLen / sp))
+      const pts = [R0]
+      const first = inside[0] - R0 <= ON_STROKE_S ? every : 0
+      for (let k = first; k < inside.length; k += every) {
+        if (inside[k] - pts[pts.length - 1] >= minLen)
+          pts.push(inside[k])
+      }
+      pts.push(R1)
+      // Where the device rests, the beats carry on.
+      const all: number[] = []
+      for (let k = 0; k + 1 < pts.length; k++) {
+        all.push(pts[k])
+        if (pts[k + 1] - pts[k] > 2.5 * Math.max(cutLen, every * sp)) {
+          for (const s of stretch) {
+            if (s.start - all[all.length - 1] >= 0.6 * cutLen && pts[k + 1] - s.start >= 0.6 * cutLen)
+              all.push(s.start)
+          }
+        }
+      }
+      all.push(R1)
+      for (let k = 0; k + 1 < all.length; k++) {
+        const from = stretch.find(s => all[k] < s.end - 1e-6) ?? stretch[stretch.length - 1]
+        out.push({ ...from, start: all[k], end: all[k + 1], drop: k === 0 && stretch[0].drop })
+      }
+    }
+    segs = out
+  }
+
+  // Every cut onto the nearest stroke bottom within half a beat.
+  const onStroke = segs.map(() => false)
+  if (bottoms) {
+    for (let i = 1; i < segs.length; i++) {
+      const b = segs[i].start
+      const k = nearest(bottoms, b)
+      const t = bottoms[k]
+      const off = Math.abs(t - b)
+      if (off <= ON_STROKE_S) {
+        onStroke[i] = true
+        continue
+      }
+      if (!r.onStrokes || off > 0.5 * Math.min(segs[i].period, segs[i - 1].period))
+        continue
+      if (t - segs[i - 1].start < minLen || segs[i].end - t < minLen)
+        continue
+      segs[i - 1].end = t
+      segs[i].start = t
+      onStroke[i] = true
+    }
+    if (segs.length && Math.abs(bottoms[nearest(bottoms, segs[0].start)] - segs[0].start) <= ON_STROKE_S)
+      onStroke[0] = true
+  }
+
+  const downs = downbeats(a).map(i => a.beats[i])
+  return segs.map((g, i) => {
+    let count = 0
+    for (const t of a.beats) {
+      if (t >= g.start - 0.06 && t < g.end - 0.06)
+        count++
+    }
+    const bars = g.inGap ? 0 : Math.max(1, count) / 4
+    const k = nearest(downs, g.start)
+    const why: CutWhy = g.drop ? 'drop' : g.inGap ? 'held' : k >= 0 && Math.abs(downs[k] - g.start) <= 0.5 * g.period && !g.flash ? 'bar' : 'beat'
+    return {
+      ...slotOf(a, intensity, g.start, g.end, bars, g.inGap),
+      ...(g.flash ? { flash: true } : {}),
+      why,
+      ...(onStroke[i] ? { onStroke: true } : {}),
+    }
+  })
 }

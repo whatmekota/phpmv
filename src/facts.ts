@@ -158,3 +158,78 @@ export function neighbourShot(shots: readonly Cut[], selected: number, dir: 1 | 
   }
   return order[Math.max(0, Math.min(order.length - 1, at + dir))]
 }
+
+/** Why a cut is where it is, in a few words; '' when it isn't known (a deck's run, an older project). */
+export function whyWords(c: Pick<Cut, 'why' | 'onStroke'>): string {
+  if (!c.why)
+    return ''
+  const where = c.why === 'drop' ? 'cut on the drop' : c.why === 'bar' ? 'cut on a bar line' : c.why === 'beat' ? 'cut on a beat' : 'held shot: no beat here'
+  return c.onStroke ? `${where}, as a stroke bottoms out` : where
+}
+
+/** The tempo of the music under [start, end), beats a minute: from the beats there, else the song's. */
+export function localBpm(a: Pick<MusicAnalysis, 'beats' | 'bpm'>, start: number, end: number): number {
+  const d: number[] = []
+  let prev = -1
+  for (const t of a.beats) {
+    if (t >= end + 1e-6)
+      break
+    if (t >= start - 1e-6) {
+      if (prev >= 0)
+        d.push(t - prev)
+      prev = t
+    }
+  }
+  if (d.length < 2)
+    return a.bpm
+  d.sort((x, y) => x - y)
+  const m = d[d.length >> 1]
+  return m > 0 ? 60 / m : a.bpm
+}
+
+/** A plan at a glance: what the planner managed, for the line over the timeline. */
+export interface PlanSummary {
+  /** Clip pieces chosen (cuts, panels and deck runs). */
+  pieces: number
+  /** Of those fitted to a rhythm: the share whose strokes land on the beat (within a twentieth of a period), 0-1. */
+  onBeat: number
+  /** Their mean speed change, 0-0.25. */
+  nudge: number
+  /** Pieces shown before in this PMV. */
+  again: number
+  /** Different videos shown. */
+  videos: number
+  /** Cuts (not deck runs) that start on a device stroke bottom, and how many cuts there are with a rhythm. */
+  onStroke: number
+  rhythmic: number
+}
+
+export function planSummary(shots: readonly Cut[], shown: readonly Cut[] = shots): PlanSummary {
+  const fitted = shots.filter(c => c.ratio > 0)
+  const starts = new Map<string, Cut>()
+  for (const c of shown) {
+    if (c.why && c.why !== 'held')
+      starts.set(c.start.toFixed(3), c)
+  }
+  return {
+    pieces: shots.length,
+    onBeat: fitted.length ? fitted.filter(c => c.error < 0.05).length / fitted.length : 0,
+    nudge: fitted.length ? fitted.reduce((n, c) => n + Math.abs(c.rate - 1), 0) / fitted.length : 0,
+    again: shots.filter(c => c.again).length,
+    videos: new Set(shots.map(c => c.video)).size,
+    onStroke: [...starts.values()].filter(c => c.onStroke).length,
+    rhythmic: starts.size,
+  }
+}
+
+/** The summary as a line: "96% on the beat · speed ±2% · 31 videos · 4 repeats · 52 of 54 cuts on a stroke". */
+export function summaryWords(s: PlanSummary): string {
+  if (!s.pieces)
+    return ''
+  const parts = [`${Math.round(s.onBeat * 100)}% on the beat`, `speed ±${Math.round(s.nudge * 100)}%`, `${s.videos} video${s.videos === 1 ? '' : 's'}`]
+  if (s.again)
+    parts.push(`${s.again} repeat${s.again === 1 ? '' : 's'}`)
+  if (s.onStroke)
+    parts.push(`${s.onStroke} of ${s.rhythmic} cuts on a stroke`)
+  return parts.join(' · ')
+}

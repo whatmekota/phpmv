@@ -7,7 +7,7 @@ import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
 import { nearestBeat } from './captions'
-import { cutCounts, cutNumber, energyBins, keyAction, neighbourShot, poolAdvice, songFacts } from './facts'
+import { cutCounts, cutNumber, energyBins, keyAction, localBpm, neighbourShot, planSummary, poolAdvice, songFacts, summaryWords, whyWords } from './facts'
 import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
 import { filterPool, folders, looksLikePmv } from './pool'
 import { PRESETS } from './rules'
@@ -131,6 +131,17 @@ function fitWords(c: Cut, mode: string, device: string): string {
   return `${how} · ${c.spm} strokes/min · ${onBeat(c)}`
 }
 
+/** A cut's stroke rate against the music under it: "142 strokes/min to 143 bpm". */
+function rateWords(c: Cut, bpm: number): string {
+  if (!c.ratio || !c.spm)
+    return ''
+  const per = c.ratio === 1 ? 'one a beat' : c.ratio < 1 ? 'one every other beat' : 'two a beat'
+  return bpm > 0 ? `${c.spm} strokes/min to ${Math.round(bpm)} bpm` : `${c.spm} strokes/min, ${per}`
+}
+
+/** What a block says about its strokes when it's wide enough: "142", "71 ½", "240 ×2". */
+const rateLabel = (c: Cut) => (!c.ratio || !c.spm ? '' : `${c.spm}${c.ratio === 1 ? '' : c.ratio < 1 ? ' ½' : ' ×2'}`)
+
 const onBeat = (c: Cut) => (!c.ratio ? 'no beat' : c.error < 0.05 ? 'on the beat' : c.error < 0.15 ? 'close to the beat' : 'loosely on the beat')
 
 function lengthWords(c: Cut): string {
@@ -192,7 +203,13 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const helpPop = h('div', { class: 'phpmv-pop phpmv-help', hidden: true },
     h('h3', {}, 'Keys'),
     ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['M', 'Mute or unmute'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['Ctrl + Z', 'Undo the last cut or caption change'], ['Delete', 'Delete the picked caption'], ['Double-click', 'The caption row: add a caption'], ['Right-click', 'A caption: edit or delete it'], ['↑ ↓ or + −', 'Louder or quieter'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
-      .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))))
+      .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))),
+    h('h3', { class: 'phpmv-help-h' }, 'Reading the timeline'),
+    ...([['phpmv-mark-drop', 'A cut on a drop'], ['phpmv-mark-bar', 'A cut on a bar line'], ['phpmv-mark-beat', 'A cut on a beat'], ['phpmv-mark-held', 'A held shot: no beat there'], ['phpmv-mark-bar phpmv-mark-stroke', 'A dot: the cut lands as your device’s stroke bottoms out']] as const)
+      .map(([cls, d]) => h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: `phpmv-mark ${cls}` })), h('span', {}, d))),
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend phpmv-num' }, '142 ½'), h('span', {}, 'On a clip: its strokes a minute as shown; ½ a stroke every other beat, ×2 two a beat')),
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-mark-loose' })), h('span', {}, 'An amber edge: its strokes are only loosely on the beat')),
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-mark-int' })), h('span', {}, 'The thin line at the foot: how hard each clip goes, over the music’s energy')))
   const head = h('header', { class: 'phpmv-head' },
     h('div', { class: 'phpmv-brand' }, 'phpmv'),
     modeSeg,
@@ -210,7 +227,20 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   shuffleBtn.innerHTML = `${ICON.shuffle}<span>Reshuffle</span>`
   const footPlay = h('button', { type: 'button', class: 'phpmv-btn', onclick: () => void app.play() })
   const footHint = h('div', { class: 'phpmv-foot-hint' })
-  const foot = h('div', { class: 'phpmv-foot' }, footHint, makeBtn, h('div', { class: 'phpmv-row' }, shuffleBtn, footPlay))
+  // Keeping it: the project (to play again) and the device's script (to use anywhere).
+  const keepProject = h('button', { type: 'button', class: 'phpmv-btn', title: 'Save this PMV as a project, to open and play again', onclick: () => {
+    const st = app.state()
+    if (st.project) {
+      void app.saveProject(st.project.name).then(buildHeadProject)
+      return
+    }
+    toggleProjects(true)
+    head.scrollIntoView({ block: 'nearest' })
+    requestAnimationFrame(() => projMenu.querySelector<HTMLInputElement>('input')?.focus())
+  } }, 'Save project')
+  const keepScript = h('button', { type: 'button', class: 'phpmv-btn', title: 'Save the script your device plays as a .funscript', onclick: () => void app.saveFunscript() }, 'Save funscript')
+  const keepRow = h('div', { class: 'phpmv-row phpmv-keep', hidden: true }, keepProject, keepScript)
+  const foot = h('div', { class: 'phpmv-foot' }, footHint, makeBtn, h('div', { class: 'phpmv-row' }, shuffleBtn, footPlay), keepRow)
   const sidebar = h('aside', { class: 'phpmv-side' }, steps, foot)
 
   const guide = h('div', { class: 'phpmv-guide' })
@@ -238,7 +268,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     e.preventDefault()
     app.setVolume(app.volume().volume + (e.deltaY < 0 ? 0.05 : -0.05))
   }, { passive: false })
-  const transport = h('div', { class: 'phpmv-transport' }, playBtn, stopBtn, timeLabel, seek, h('div', { class: 'phpmv-vol' }, muteBtn, volume), follow, fullBtn, saveScript)
+  const transport = h('div', { class: 'phpmv-transport' }, playBtn, stopBtn, timeLabel, seek, h('div', { class: 'phpmv-vol' }, muteBtn, volume), follow, fullBtn)
 
   const track = h('div', { class: 'phpmv-tl-track' })
   const timeline = h('div', { 'class': 'phpmv-tl', 'aria-label': 'Timeline' }, track)
@@ -254,7 +284,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     app.removeAllCaptions()
     drawInspector()
   } }, 'Remove all captions')
-  const toolHint = h('span', { class: 'phpmv-muted phpmv-tl-hint' }, 'Double-click the caption row to add one; right-click one to edit or delete it.')
+  const CAPTION_HINT = 'Double-click the caption row to add one; right-click one to edit or delete it.'
+  const toolHint = h('span', { class: 'phpmv-muted phpmv-tl-hint phpmv-num' }, CAPTION_HINT)
   const tlTools = h('div', { class: 'phpmv-tl-tools' }, addCapBtn, dropCapsBtn, clearCapsBtn, toolHint)
   function flashHint(text: string) {
     const was = toolHint.textContent
@@ -580,7 +611,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const LENGTHS = [1, 2, 4, 8, 16, 32]
     const lengthSelect = (key: 'calmBeats' | 'midBeats' | 'intenseBeats' | 'minBeats' | 'maxBeats', label: string) =>
       select(String(r[key]), opts(LENGTHS.includes(r[key]) ? LENGTHS : [...LENGTHS, r[key]].sort((x, y) => x - y), beatsLabel), v => setRules({ [key]: Number(v) }), label)
-    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge' | 'intensity' | 'match', max: number, label: (n: number) => string, aria: string) => {
+    const percent = (key: 'calmBelow' | 'intenseFrom' | 'nudge' | 'intensity' | 'match' | 'fresh', max: number, label: (n: number) => string, aria: string) => {
       const val = h('span', { class: 'phpmv-num phpmv-val' }, label(Math.round(r[key] * 100)))
       const range = h('input', { 'type': 'range', 'min': '0', 'max': String(max), 'step': '1', 'value': String(Math.round(r[key] * 100)), 'class': 'phpmv-range', 'aria-label': aria, 'oninput': () => {
         val.textContent = label(Number(range.value))
@@ -589,46 +620,53 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }
     const minCut = h('input', { 'type': 'number', 'class': 'phpmv-input', 'min': '0.25', 'max': '4', 'step': '0.05', 'value': String(r.minCutS), 'aria-label': 'Never shorter than, seconds', 'onchange': () => setRules({ minCutS: Number(minCut.value) || 0.25 }) })
     const resetRules = h('button', { type: 'button', class: 'phpmv-btn phpmv-small', disabled: s.pace !== 'custom', onclick: () => set({ pace: basePreset }) }, `Reset to ${PACE_CARDS.find(c => c.id === basePreset)?.name ?? 'preset'}`)
-    const advanced = h('details', { class: 'phpmv-more' }, h('summary', {}, 'Advanced: cut rules'),
+    // The rules by what they decide, each group folded: the main view stays the pace cards.
+    const group = (title: string, about: string, ...kids: (Node | null)[]) =>
+      h('details', { class: 'phpmv-group' }, h('summary', { title: about }, title), h('p', { class: 'phpmv-hint' }, about), ...kids)
+    const device1 = s.mode === 'revideo' || s.device === 'auto'
+    const strokeNote = device1 ? '' : ' Your device follows the clips here, so there are no strokes of its own to land on.'
+    const advanced = h('details', { class: 'phpmv-more' }, h('summary', { title: 'Every rule that places the cuts and picks the clips' }, 'Advanced: cut rules'),
       h('div', { class: 'phpmv-row phpmv-between' }, h('span', { class: 'phpmv-hint' }, 'Changing any of these makes the pace Custom.'), resetRules),
-      h('div', { class: 'phpmv-grid3' },
-        field('Calm', lengthSelect('calmBeats', 'Cut length when calm')),
-        field('In between', lengthSelect('midBeats', 'Cut length in between')),
-        field('Intense', lengthSelect('intenseBeats', 'Cut length when intense'))),
-      h('p', { class: 'phpmv-hint' }, 'How long a cut lasts where the music is calm, in between and intense (loudness and punch, against the rest of the song).'),
-      h('div', { class: 'phpmv-grid2' },
-        field('Calm below', percent('calmBelow', 100, n => `${n}%`, 'Calm below')),
-        field('Intense from', percent('intenseFrom', 100, n => `${n}%`, 'Intense from'))),
-      h('div', { class: 'phpmv-grid3' },
-        field('Shortest', lengthSelect('minBeats', 'Shortest cut')),
-        field('Longest', lengthSelect('maxBeats', 'Longest cut')),
-        field('At least (s)', minCut)),
-      field('Cuts start on', segmented(r.snap, [{ value: 'bar', label: 'Bar lines', title: 'Keeps to the phrase' }, { value: 'beat', label: 'Any beat' }], v => setRules({ snap: v }), 'Cuts start on')),
-      field('Where there’s no beat', segmented(r.gaps, [{ value: 'hold', label: 'Hold one shot' }, { value: 'cut', label: 'Keep cutting' }], v => setRules({ gaps: v }), 'Where there’s no beat')),
-      check(r.drops, 'Cut on the drop (a sudden jump in loudness)', v => setRules({ drops: v })),
-      h('h4', {}, 'Flash cuts'),
-      field('A clip change every beat or two', segmented(r.flash, [{ value: 'off', label: 'Off' }, { value: 'intense', label: 'Intense parts', title: 'Intense, steady parts: the kicks of a drop' }, { value: 'always', label: 'Steady beat', title: 'Everywhere the beat is steady' }], v => setRules({ flash: v }), 'Flash cuts')),
-      h('div', { class: 'phpmv-grid3' },
-        field('Every', select(String(r.flashBeats), opts([1, 2, 4], beatsLabel), v => setRules({ flashBeats: Number(v) }), 'Flash cut every')),
-        field('Clips at once', select(String(r.decks), opts([2, 3, 4], n => String(n)), v => setRules({ decks: Number(v) }), 'Clips taking turns')),
-        field('Each changes every', select(String(r.deckBars), opts([1, 2, 4, 8, 16], n => `${n} bar${n === 1 ? '' : 's'}`), v => setRules({ deckBars: Number(v) }), 'Each clip changes every'))),
-      h('p', { class: 'phpmv-hint' }, 'A few clips keep playing and take turns on top, each lined up so its strokes land on the beat. 3 or more hide each clip change.'),
-      h('h4', {}, 'Clip choice'),
-      field('Speed nudge', percent('nudge', 25, n => `±${n}%`, 'Speed nudge'), 'How far a clip may be sped up or slowed down so its strokes land on the beat.'),
-      check(r.half, 'Allow half time (a stroke every two beats)', v => setRules({ half: v })),
-      check(r.double, 'Allow double time (two strokes a beat, slow songs)', v => setRules({ double: v })),
-      field('A video may come back after', select(String(r.repeatAfter), opts([1, 2, 3, 4, 6, 8], n => `${n} cut${n === 1 ? '' : 's'}`), v => setRules({ repeatAfter: Number(v) }))),
-      field('Clip intensity follows the music', percent('intensity', 100, n => `${n}%`, 'Clip intensity follows the music'), 'Calm clips in breakdowns, the hardest on the drops, rising through the build-up.'),
-      field('Match cuts', percent('match', 100, n => `${n}%`, 'Match cuts'), 'The next clip picks up where the last left off: the stroke at the same place, moving the same way, a similar picture.'),
-      h('p', { class: 'phpmv-hint' }, 'Up to the middle, these only choose among clips that land on the beat as well; above, they may give up a little of that.'),
-      h('h4', {}, 'Speed ramps'),
-      segmented(r.ramps, [{ value: 'off', label: 'Off' }, { value: 'subtle', label: 'Subtle' }, { value: 'strong', label: 'Strong' }], v => setRules({ ramps: v }), 'Speed ramps'),
-      h('p', { class: 'phpmv-hint' }, 'A short slow-down into each drop, snapping back on the first kick, and a little faster through the build-up. The strokes still land on the beat.'),
-      h('h4', {}, 'Split screen'),
-      segmented(r.split, [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto', title: 'When most clips are portrait' }, { value: '2', label: '2 side by side' }, { value: '3', label: '3 side by side' }], v => setRules({ split: v }), 'Split screen'),
-      check(r.splitIntense, 'Only where the music is intense', v => setRules({ splitIntense: v })),
-      h('p', { class: 'phpmv-hint' }, 'Portrait clips side by side to fill the frame, each lined up on the beat.'),
-      prefsSection(),
+      group('How long a cut lasts', 'Where the music is calm, in between and intense (its loudness and punch, against the rest of the song).',
+        h('div', { class: 'phpmv-grid3' },
+          field('Calm', lengthSelect('calmBeats', 'Cut length when calm')),
+          field('In between', lengthSelect('midBeats', 'Cut length in between')),
+          field('Intense', lengthSelect('intenseBeats', 'Cut length when intense'))),
+        h('div', { class: 'phpmv-grid2' },
+          field('Calm below', percent('calmBelow', 100, n => `${n}%`, 'Calm below')),
+          field('Intense from', percent('intenseFrom', 100, n => `${n}%`, 'Intense from'))),
+        h('div', { class: 'phpmv-grid3' },
+          field('Shortest', lengthSelect('minBeats', 'Shortest cut')),
+          field('Longest', lengthSelect('maxBeats', 'Longest cut')),
+          field('At least (s)', minCut))),
+      group('Where a cut lands', 'On the music’s bar lines or beats, on its drops, and on your device’s strokes.',
+        field('Cuts start on', segmented(r.snap, [{ value: 'bar', label: 'Bar lines', title: 'Keeps to the phrase: a 2-bar cut starts on an even bar' }, { value: 'beat', label: 'Any beat', title: 'Cut lengths counted in beats from wherever the last cut ended' }], v => setRules({ snap: v }), 'Cuts start on')),
+        check(r.onStrokes, 'Land on the stroke', v => setRules({ onStrokes: v }), 'A cut moves onto the nearest stroke bottom of your device’s script when one is within half a beat'),
+        h('p', { class: 'phpmv-hint' }, `A cut moves onto your device’s nearest stroke bottom (within half a beat), so the picture changes as the stroke lands and not a moment off it.${strokeNote}`),
+        check(r.drops, 'Cut on the drop', v => setRules({ drops: v }), 'A cut right where the beat comes back in after a breakdown, and on a sudden jump in loudness'),
+        field('Where there’s no beat', segmented(r.gaps, [{ value: 'hold', label: 'Hold one shot', title: 'One long shot through a break' }, { value: 'cut', label: 'Keep cutting', title: 'Cuts at the in-between length' }], v => setRules({ gaps: v }), 'Where there’s no beat'))),
+      group('Flash cuts', 'A clip change every beat or two. A few clips keep playing and take turns on top, each lined up so its strokes land on the beat; 3 or more hide each clip change.',
+        field('Where', segmented(r.flash, [{ value: 'off', label: 'Off' }, { value: 'intense', label: 'Intense parts', title: 'Intense, steady parts: the kicks of a drop' }, { value: 'always', label: 'Steady beat', title: 'Everywhere the beat is steady' }], v => setRules({ flash: v }), 'Flash cuts')),
+        field('Change clip on', segmented(r.flashOn, [{ value: 'stroke', label: 'Stroke bottoms', title: 'Every stroke bottom of your device (never faster than the beats would): a device stroking every other beat gets a change on each bottom, none on the way up' }, { value: 'beat', label: 'Beats', title: 'Every beat (or two), whatever your device is doing' }], v => setRules({ flashOn: v }), 'Flash cuts change clip on'), `Stroke bottoms: where your device strokes slower than the flash cuts, the clip changes on every bottom and never mid-stroke.${strokeNote}`),
+        h('div', { class: 'phpmv-grid3' },
+          field('Every', select(String(r.flashBeats), opts([1, 2, 4], beatsLabel), v => setRules({ flashBeats: Number(v) }), 'Flash cut every')),
+          field('Clips at once', select(String(r.decks), opts([2, 3, 4], n => String(n)), v => setRules({ decks: Number(v) }), 'Clips taking turns')),
+          field('Each changes every', select(String(r.deckBars), opts([1, 2, 4, 8, 16], n => `${n} bar${n === 1 ? '' : 's'}`), v => setRules({ deckBars: Number(v) }), 'Each clip changes every')))),
+      group('Which clip', 'How a clip is fitted to the beat, and what else is weighed.',
+        field('Speed nudge', percent('nudge', 25, n => `±${n}%`, 'Speed nudge'), 'How far a clip may be sped up or slowed down so its strokes land on the beat. The stretch of a clip that needs the least is found first.'),
+        check(r.half, 'Allow half time (a stroke every two beats)', v => setRules({ half: v })),
+        check(r.double, 'Allow double time (two strokes a beat, slow songs)', v => setRules({ double: v })),
+        field('A video may come back after', select(String(r.repeatAfter), opts([1, 2, 3, 4, 6, 8], n => `${n} cut${n === 1 ? '' : 's'}`), v => setRules({ repeatAfter: Number(v) }))),
+        field('Fresh pieces', percent('fresh', 100, n => (n === 0 ? 'Repeat freely' : n === 100 ? 'Always fresh' : `${n}%`), 'Fresh pieces'), 'For a small pool. Low: a piece already shown comes back when it lands on the beat best. High: a piece not shown yet is taken even if it fits worse. In the middle a repeat is taken only over a piece that would be plainly off the beat.'),
+        field('Clip intensity follows the music', percent('intensity', 100, n => `${n}%`, 'Clip intensity follows the music'), 'Calm clips in breakdowns, the hardest on the drops, rising through the build-up.'),
+        field('Match cuts', percent('match', 100, n => `${n}%`, 'Match cuts'), 'The next clip picks up where the last left off: the stroke at the same place, moving the same way, a similar picture.'),
+        h('p', { class: 'phpmv-hint' }, 'Up to the middle, intensity and match cuts only choose among clips that land on the beat as well; above, they may give up a little of that.')),
+      group('Speed ramps', 'A short slow-down into each drop, snapping back on the first kick, and a little faster through the build-up. The strokes still land on the beat.',
+        segmented(r.ramps, [{ value: 'off', label: 'Off' }, { value: 'subtle', label: 'Subtle', title: 'Half speed over the last beat into a drop' }, { value: 'strong', label: 'Strong', title: 'Half speed over the last two beats' }], v => setRules({ ramps: v }), 'Speed ramps')),
+      group('Split screen', 'Portrait clips side by side to fill the frame, each lined up on the beat.',
+        segmented(r.split, [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto', title: 'When most clips are portrait' }, { value: '2', label: '2 side by side' }, { value: '3', label: '3 side by side' }], v => setRules({ split: v }), 'Split screen'),
+        check(r.splitIntense, 'Only where the music is intense', v => setRules({ splitIntense: v }))),
+      group('Your likes and bans', 'From More like this and Never this bit on a cut; kept for every PMV, by the video’s fingerprint.', prefsSection()),
     )
 
     const device = segmented(s.device, s.mode === 'make'
@@ -703,9 +741,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
           return h('div', { class: 'phpmv-pref' }, h('span', { class: 'phpmv-pref-title', title: x.title ?? x.key }, x.title ?? x.key), h('span', { class: 'phpmv-muted phpmv-num' }, `${clock(x.from)}–${clock(x.to)}`), del)
         }))
     }
-    return h('div', { class: 'phpmv-prefs-wrap' }, h('h4', {}, 'Your likes and bans'),
-      h('p', { class: 'phpmv-hint' }, 'From More like this and Never this bit on a cut; kept for every PMV, by the video’s fingerprint.'),
-      list('likes', 'More like this'), list('bans', 'Never these bits'))
+    return h('div', { class: 'phpmv-prefs-wrap' }, list('likes', 'More like this'), list('bans', 'Never these bits'))
   }
 
   // ─── Header: mode, projects, help ────────────────────────────────────────
@@ -854,6 +890,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     footHint.textContent = reason || (st.cuts.length ? `${counted}. Play it, lock the cuts you like, reshuffle the rest.` : 'Takes a few seconds: the cuts land on the beat, each clip lined up with them.')
     footHint.classList.toggle('phpmv-reason', !!reason && !st.busy)
     shuffleBtn.disabled = !!st.busy || !st.cuts.length
+    keepRow.hidden = !st.cuts.length
+    keepProject.disabled = keepScript.disabled = !!st.busy
+    keepProject.textContent = st.project ? (app.dirty() ? 'Save project' : 'Project saved') : 'Save project…'
     const p = player.state()
     footPlay.disabled = !st.cuts.length || p.empty
     footPlay.innerHTML = `${p.playing ? ICON.pause : ICON.play}<span>${p.playing ? 'Pause' : 'Play'}</span>`
@@ -915,7 +954,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     shots.forEach((c, i) => {
       const b = h('button', {
         'type': 'button',
-        'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined || c.panels ? ' phpmv-run' : ''}`,
+        'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined || c.panels ? ' phpmv-run' : ''}${c.ratio > 0 && c.error >= 0.15 ? ' phpmv-loose' : ''}`,
         'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : c.panels ? `;--row:${c.panel ?? 0};--rows:${c.panels}` : ''}`,
         'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : c.panels ? `Panel ${(c.panel ?? 0) + 1} of ${c.panels}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
         'onclick': () => {
@@ -930,12 +969,32 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       })
       if (c.locked)
         b.innerHTML = ICON.lock
+      // Its strokes a minute, where there's room to read it.
+      const label = rateLabel(c)
+      if (label && (c.end - c.start) * pps >= 34)
+        b.append(h('span', { class: 'phpmv-rate phpmv-num' }, label))
       thumbBg(b, c.video)
       blocks.set(i, b)
       track.append(b)
     })
+    // The cuts as shown (every flash cut too): a mark for each, by why it's there.
+    const marks = h('div', { class: 'phpmv-marks' })
+    let lastMark = -1
+    for (const c of st.cuts) {
+      if (!c.why || c.start - lastMark < 1e-3)
+        continue
+      lastMark = c.start
+      // Too dense to tell apart: the drops and the bar lines only.
+      if (c.why === 'beat' && (c.end - c.start) * pps < 3)
+        continue
+      marks.append(h('i', { class: `phpmv-mark phpmv-mark-${c.why}${c.onStroke ? ' phpmv-mark-stroke' : ''}`, style: `left:${c.start * pps}px`, title: `${clock(c.start, true)}: ${whyWords(c)}` }))
+    }
+    track.append(marks)
     track.append(playhead)
     drawnCaps = st.captions
+    const summary = summaryWords(planSummary(shots, st.cuts))
+    toolHint.textContent = summary || CAPTION_HINT
+    toolHint.title = summary ? `${summary}. How the plan came out: strokes within a twentieth of a period of the beat, the clips’ mean speed change, videos used, pieces shown twice, cuts landing on a stroke of your device. ${CAPTION_HINT}` : ''
     if (!shots.length)
       track.append(h('div', { class: 'phpmv-muted phpmv-empty' }, facts ? 'The cuts show here over the song’s energy, drops marked.' : 'The cuts show here once you make a PMV.'))
     drawnSelected = -2
@@ -943,11 +1002,17 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   function showTip(c: Cut, e: MouseEvent) {
     const st = app.state()
-    tip.replaceChildren(
+    const why = whyWords(c)
+    const rate = rateWords(c, st.analysis ? localBpm(st.analysis, c.start, c.end) : 0)
+    const lines: (HTMLElement | null)[] = [
       h('strong', {}, app.title(c.video)),
       h('div', {}, `${c.lane !== undefined ? `Deck ${c.lane + 1} · ` : ''}${clock(c.start, true)} · ${lengthWords(c)}`),
-      h('div', {}, `${onBeat(c)} · ${c.rate.toFixed(2)}×${c.locked ? ' · locked' : ''}`),
-      st.settings.mode && h('div', { class: 'phpmv-muted' }, 'Click to inspect, double-click to play'))
+      why ? h('div', {}, why[0].toUpperCase() + why.slice(1)) : null,
+      rate ? h('div', {}, rate) : null,
+      h('div', {}, `${onBeat(c)} · ${c.rate.toFixed(2)}×${c.again ? ' · shown before' : ''}${c.locked ? ' · locked' : ''}`),
+      h('div', { class: 'phpmv-muted' }, 'Click to inspect, double-click to play'),
+    ]
+    tip.replaceChildren(...lines.filter((x): x is HTMLElement => !!x))
     tip.hidden = false
     moveTip(e)
   }
@@ -955,8 +1020,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   function moveTip(e: MouseEvent) {
     const box = tlWrap.getBoundingClientRect()
     const x = Math.min(box.width - 240, Math.max(0, e.clientX - box.left + 12))
-    tip.style.left = `${x}px`
-    tip.style.top = `${Math.max(0, e.clientY - box.top - 80)}px`
+    tip.style.left = `${Math.max(0, x)}px`
+    tip.style.top = `${Math.max(0, e.clientY - box.top - 110)}px`
   }
 
   // Ctrl + wheel zooms, keeping the time under the pointer where it is.
@@ -1008,7 +1073,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const where = c.lane !== undefined
       ? `Deck ${c.lane + 1} of ${st.settings.rules.decks} · ${clock(c.start, true)}–${clock(c.end, true)} · on top for ${onTop} flash cut${onTop === 1 ? '' : 's'}`
       : `Cut ${cutNumber(st.shots, i)} of ${n.cuts}${c.panels ? ` · panel ${(c.panel ?? 0) + 1} of ${c.panels}` : ''} · ${clock(c.start, true)}–${clock(c.end, true)} · ${lengthWords(c)}`
-    const meta = `${where} · from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}`
+    const why = whyWords(c)
+    const meta = `${where}${why ? ` · ${why}` : ''} · from ${clock(c.from, true)} at ${c.rate.toFixed(2)}× · ${fitWords(c, st.settings.mode, st.settings.device)}${c.again ? ' · this piece was shown before' : ''}`
     // Buttons with an icon and a label; when the stage is narrow, the icon (and its tooltip).
     const act = (icon: string, label: string, title: string, onclick: () => void, cls = '') => {
       const b = h('button', { 'type': 'button', 'class': `phpmv-btn phpmv-act ${cls}`, title, 'aria-label': label, onclick })
@@ -1354,6 +1420,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   // Narrow: the sidebar goes above the picture.
   const ro = new ResizeObserver(() => {
     root.classList.toggle('phpmv-narrow', root.clientWidth < 1100)
+    root.classList.toggle('phpmv-phone', root.clientWidth < 620)
     if (drawnShots)
       drawTimeline()
     drawInspector()
@@ -1374,6 +1441,6 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       void document.exitFullscreen().catch(() => {})
     player.el.remove()
     page.remove()
-    root.classList.remove('phpmv-root', 'phpmv-narrow')
+    root.classList.remove('phpmv-root', 'phpmv-narrow', 'phpmv-phone')
   }
 }

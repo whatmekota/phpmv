@@ -19,7 +19,8 @@ import { intensityOf } from './taste'
  * Lower cost is better. The weights were picked so that, roughly:
  * a 10% nudge ≈ 0.1, half time instead of one-a-beat ≈ 0.05–0.4,
  * strokes a tenth of a period off the beat on average ≈ 0.4,
- * a misfit of 10% past the nudge range ≈ 0.6, a still tail of half the cut ≈ 0.75.
+ * a misfit of 10% past the nudge range ≈ 0.6, a still tail of half the cut ≈ 0.75,
+ * strokes plainly off the beat (a fifth of a period or more) ≈ 2.3 and up.
  */
 
 export interface FitOptions {
@@ -75,6 +76,15 @@ const W_MISFIT = 6
 const W_PHASE = 4
 const W_STILL = 1.5
 const W_DEPTH = 0.6
+/**
+ * Strokes landing more than a tenth of a period off the targets on average
+ * show as out of sync; from a fifth they may as well be random. That costs
+ * this much on top, so that nothing variety or freshness asks for (the
+ * planner's penalties) brings in a clip that is plainly off the beat while
+ * one on it is to be had.
+ */
+const W_OFF = 1.5
+const offCost = (error: number) => W_OFF * Math.max(0, Math.min(1, (error - 0.1) / 0.1))
 
 /** Speed for a wanted stretch `raw`, held to the nudge range, and what holding it costs. */
 export function nudge(raw: number, maxNudge: number, lean = 1): { rate: number, cost: number, misfit: number } {
@@ -179,7 +189,7 @@ export function fitStroke(clip: ClipProfile, j: number, slot: Slot, opt: TargetO
   for (let k = j; k <= j + Math.max(0, mm - 1); k++)
     speed += strokeSpeed(strokes[k]) / Math.max(1, mm)
   const ic = intensityCost(speed * rate, slot, o)
-  const cost = opt.cost + n.cost + W_PHASE * error + W_STILL * (1 - active) + depthCost(amp, slot.energy)
+  const cost = opt.cost + n.cost + W_PHASE * error + offCost(error) + W_STILL * (1 - active) + depthCost(amp, slot.energy)
   return { stroke: j, option: optIndex, rate, from, cost, ratio: opt.ratio, spm: (60 * rate) / period, error, intensity: ic.x, taste: ic.cost }
 }
 
@@ -193,7 +203,10 @@ export function estimateRun(clip: ClipProfile, run: Run, slot: Slot, opt: Target
   let cost = 0
   let rate = 1
   if (opt) {
-    const n = nudge(run.period / opt.period, o.maxNudge, slot.lean)
+    // The stretch of the run nearest the wanted tempo (it drifts between `fast` and `slow`).
+    const wanted = opt.period * (slot.lean ?? 1)
+    const period = Math.max(run.fast ?? run.period, Math.min(run.slow ?? run.period, wanted))
+    const n = nudge(period / opt.period, o.maxNudge, slot.lean)
     rate = n.rate
     cost += opt.cost + n.cost + depthCost(run.amp, slot.energy)
   }
@@ -203,4 +216,55 @@ export function estimateRun(clip: ClipProfile, run: Run, slot: Slot, opt: Target
   if (reach < dur * rate)
     cost += W_STILL * (1 - reach / (dur * rate))
   return cost
+}
+
+/** Starts whose tempo is within this much (log: 2.5%) of each other are as good as each other. */
+const SAME_TEMPO = 0.025
+/** Strokes of a run looked at for starts; a longer run is sampled. */
+const SCAN = 600
+
+/**
+ * Which strokes of a run to start a cut on: the ones from which the next
+ * strokes run nearest the option's tempo (so the clip needs the least
+ * nudge and its strokes stay on the targets), spread over the run. Starts
+ * about as good as each other are drawn by `rand`, so a steady run gives
+ * any of its strokes; `taken` (a piece already shown) puts a start last.
+ */
+export function bestStarts(
+  clip: ClipProfile,
+  run: Run,
+  opt: TargetOption,
+  count: number,
+  rand: () => number,
+  lean = 1,
+  taken?: (from: number, to: number) => boolean,
+): number[] {
+  const strokes = clip.strokes
+  const m = Math.max(1, opt.times.length - 1)
+  const need = Math.max(1, Math.ceil(m * 0.6))
+  const len = run.to - run.from + 1
+  const stride = Math.max(1, Math.ceil(len / SCAN))
+  const scored: { j: number, key: number }[] = []
+  for (let j = run.from + Math.floor(rand() * stride); j <= run.to; j += stride) {
+    const mm = Math.min(m, clip.chainEnd[j] - j + 1)
+    if (mm < need)
+      continue
+    const span = strokes[j + mm - 1].end - strokes[j].start
+    const off = Math.abs(Math.log(span / mm / opt.period / lean))
+    // Short of strokes for the whole cut: behind the ones that have them.
+    const short = mm < m ? 2 : 0
+    const used = taken?.(strokes[j].start, strokes[j].start + span) ? 1000 : 0
+    scored.push({ j, key: Math.floor(off / SAME_TEMPO) + short + used + rand() })
+  }
+  scored.sort((a, b) => a.key - b.key)
+  // Spread out: no two starts within half a cut of each other.
+  const apart = Math.max(1, Math.ceil(m / 2))
+  const out: number[] = []
+  for (const s of scored) {
+    if (out.length >= count)
+      break
+    if (out.every(j => Math.abs(j - s.j) >= apart))
+      out.push(s.j)
+  }
+  return out
 }

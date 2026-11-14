@@ -189,7 +189,17 @@ export interface Run {
   period: number
   /** Mean depth, 0–100. */
   amp: number
+  /**
+   * The fastest and slowest it gets for a while: the shortest and longest
+   * mean period over any 8 strokes of it (a run drifts within its
+   * tolerance, so a stretch of it may suit a tempo its median doesn't).
+   */
+  fast: number
+  slow: number
 }
+
+/** Strokes a stretch needs to count as the run's tempo there. */
+const TEMPO_WINDOW = 8
 
 export interface RunOptions {
   /** How far a stroke's period may stray from the run's before it starts a new one (0.2 = 20%). */
@@ -220,7 +230,15 @@ export function runsOf(strokes: readonly Stroke[], opts: RunOptions = {}): Run[]
       let amp = 0
       for (let k = from; k <= to; k++)
         amp += strokes[k].amp
-      out.push({ from, to, start: strokes[from].start, end: strokes[to].end, period: median(periods), amp: amp / (to - from + 1) })
+      const w = Math.min(TEMPO_WINDOW, to - from + 1)
+      let fast = Infinity
+      let slow = 0
+      for (let k = from; k + w - 1 <= to; k++) {
+        const p = (strokes[k + w - 1].end - strokes[k].start) / w
+        fast = Math.min(fast, p)
+        slow = Math.max(slow, p)
+      }
+      out.push({ from, to, start: strokes[from].start, end: strokes[to].end, period: median(periods), amp: amp / (to - from + 1), fast, slow })
     }
     from = -1
     periods = []

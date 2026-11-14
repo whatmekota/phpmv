@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+The planning:
+
+- **Cuts land on the stroke.** Every cut moves onto your device's nearest stroke bottom when one is within half a beat, so the picture changes as the stroke lands and not a moment before or after. It matters most in Re-video cut on the soundtrack's beats, where the beat tracker and the scripter rarely agree to the frame. *Land on the stroke*, on by default (Advanced → Where a cut lands).
+- **Flash cuts on stroke bottoms.** Where your device strokes slower than the flash cuts would go (every other beat, say), the clip now changes on every bottom and never on the way up; a device stroking faster doesn't make them any faster. *Change clip on: Stroke bottoms / Beats* (Advanced → Flash cuts), stroke bottoms by default.
+- **A cut on every drop.** Where the beat comes back in after a breakdown, the nearest cut moves onto it (within a beat or so), or the cut it falls in is split there: before, the cut sat on whatever bar line the beat tracker counted, up to a bar off.
+- **The best stretch of a clip.** A clip's tempo drifts; a cut now starts where its next strokes run nearest the song's tempo rather than at a handful of random strokes, and a long clip is judged by the stretch that suits, not by its median. Clips need less speed nudge and stay on the beat through the whole cut.
+- **A small pool repeats well.** Showing a piece again used to be forbidden until nothing else was left, which brought in clips that were plainly off the beat. Now a repeat costs: more the more of the piece was shown, the more recently and the more often, so the piece shown longest ago comes back first, and a clip whose strokes can't land on the beat stays out while one that can is to be had. *Fresh pieces* (Advanced → Which clip, 50% by default) sets it, from "repeat freely" to "always fresh". Variety no longer outweighs a clear tempo misfit either.
+
+The page:
+
+- **The timeline says why.** A row of marks over the cuts, one for each as shown (flash cuts too): a drop, a bar line, a beat, a held shot, with a dot when the cut lands on a stroke bottom. A clip wide enough shows its strokes a minute (½ and ×2 for half and double time); an amber edge marks one only loosely on the beat. The tooltip and the inspector say why the cut is there, its strokes a minute against the music's bpm there, and whether the piece was shown before. **?** has the legend.
+- **The plan at a glance** beside the caption buttons: how many clips are on the beat, the mean speed change, videos used, repeats, cuts landing on a stroke.
+- **Keeping it** is the last step under Make PMV: Save project and Save funscript (no longer only in the transport, which hid it in a narrow window).
+- **Advanced: cut rules** is grouped and folded: How long a cut lasts, Where a cut lands, Flash cuts, Which clip, Speed ramps, Split screen, Your likes and bans; each says what it's for, more of the choices have tooltips.
+- **Small windows and phone width**: one column down to about 360 px with nothing cut off. The header, transport and caption buttons wrap; button rows with too many choices wrap instead of being clipped (Split screen was, in a narrow sidebar); the popovers fit the width; the foot is one compact bar.
+- Projects from 0.4 open as before (their cuts have no marks until made again); a locked cut is kept where a cut still starts.
+
 ## 0.4.2
 
 - **Strokes per beat** on the song card (Make, when your device follows the music): ½ · 1 · 2, with the strokes a minute each makes (e.g. 92 · 185 · 370). One stroke a beat by default, what a PMV is expected to do: before, a fast song (185 bpm) fell outside playhound's music band and the device stroked every other beat. The clips follow the device's strokes as before. Held under your speed ceiling: when the choice is over it, the card says so (raise it in Device settings) and strokes at the nearest rate that fits.

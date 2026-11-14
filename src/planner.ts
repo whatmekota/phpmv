@@ -1,10 +1,10 @@
-import type { Slot } from './cuts'
+import type { CutWhy, Slot } from './cuts'
 import type { Fit, FitOptions } from './fit'
 import type { ClipProfile, Run } from './strokes'
 import type { Knot } from './ramps'
 import type { Target } from './targets'
 import type { Prefs } from './taste'
-import { estimateRun, fitHeld, fitStroke } from './fit'
+import { bestStarts, estimateRun, fitHeld, fitStroke } from './fit'
 import { integral, onBeatTargets } from './ramps'
 import { rng } from './rng'
 import { phaseAt } from './strokes'
@@ -23,8 +23,11 @@ import { colorCost, isBanned, matchCost, prefCost } from './taste'
  * - never the same video twice in a row (nor next to a locked cut's video);
  * - a video used in the last few cuts costs more the more recently it was;
  * - a video used more than its share so far costs more;
- * - no piece of a video is shown twice, unless nothing else fits (a small
- *   pool), when the reuse is allowed but still costs.
+ * - a piece of a video already shown costs (PlanInput.fresh): more the more
+ *   of it was shown, the more recently and the more often. So a pool with
+ *   enough pieces never repeats one, and a small pool repeats the piece
+ *   shown longest ago that lands on the beat, rather than putting in a
+ *   fresh one that doesn't.
  */
 
 export interface Cut {
@@ -55,6 +58,11 @@ export interface Cut {
   intensity?: number
   /** Its length in bars (0 for a held shot). */
   bars: number
+  /** Why it is where it is, and whether it starts on a device stroke bottom (cuts.refineCuts). */
+  why?: CutWhy
+  onStroke?: boolean
+  /** Its piece of the clip was shown before in this PMV (a small pool). */
+  again?: boolean
   /** Clip strokes per beat or device stroke (0 for a held shot), the shown strokes/min, and how far off the beat they land (periods). */
   ratio: number
   spm: number
@@ -85,6 +93,11 @@ export interface PlanInput {
   tasteSlack?: number
   /** A video's average colour [r, g, b], when known, for match cuts. */
   colorOf?: (video: string) => readonly number[] | null | undefined
+  /**
+   * How much a piece not shown yet is worth against one already shown that
+   * fits better, 0-1 (0.5 by default; rules.fresh).
+   */
+  fresh?: number
   /** Likes and bans, and the key they use for a video (its fingerprint, or its id). */
   prefs?: Prefs
   keyOf?: (video: string) => string
@@ -128,10 +141,27 @@ const OVERLAP_MARGIN_S = 0.5
  */
 const W_RECENT = 0.8
 const W_OVERUSE = 0.35
-/** Cost of showing a piece already shown (when nothing else fits). */
-const REUSE_COST = 2.5
+/**
+ * Showing a piece already shown: from REUSE_LEAST (fresh 0) to REUSE_MOST
+ * (fresh 1) for all of it, half that for a sliver of it; half more when it
+ * was only just shown, fading over REUSE_MEMORY cuts; and a little more for
+ * each further time (up to two). At the default (1.8) a fresh piece wins
+ * unless it is plainly off the beat (fit.offCost: 3.5 or more with a tempo
+ * out of the nudge's reach); at the most, a fresh piece off the beat is as
+ * good as a repeat on it.
+ */
+const REUSE_LEAST = 0.2
+const REUSE_MOST = 3.4
+const REUSE_MEMORY = 16
+/**
+ * The most variety may cost: below a clear tempo misfit, so a small pool's
+ * few clips that fit keep taking turns rather than one that doesn't coming in.
+ */
+const VARIETY_MOST = 1
 
-interface Used { from: number, to: number }
+const reuseBase = (fresh: number | undefined) => REUSE_LEAST + (REUSE_MOST - REUSE_LEAST) * Math.max(0, Math.min(1, fresh ?? 0.5))
+
+interface Used { from: number, to: number, index: number }
 
 interface State {
   used: Map<string, Used[]>
@@ -141,7 +171,7 @@ interface State {
 
 function remember(st: State, cut: Cut, index: number) {
   const list = st.used.get(cut.video) ?? []
-  list.push({ from: cut.from, to: cut.from + sourceSpan(cut) })
+  list.push({ from: cut.from, to: cut.from + sourceSpan(cut), index })
   st.used.set(cut.video, list)
   st.lastAt.set(cut.video, Math.max(st.lastAt.get(cut.video) ?? -Infinity, index))
   st.count.set(cut.video, (st.count.get(cut.video) ?? 0) + 1)
@@ -152,6 +182,35 @@ function overlaps(st: State, video: string, from: number, to: number): boolean {
   if (!list)
     return false
   return list.some(u => from < u.to + OVERLAP_MARGIN_S && to > u.from - OVERLAP_MARGIN_S)
+}
+
+/** What showing [from, to) of a video at cut `index` costs for having shown it before; 0 when it's fresh. */
+function reuseCost(st: State, video: string, from: number, to: number, index: number, base: number): number {
+  const list = st.used.get(video)
+  if (!list)
+    return 0
+  let worst = 0
+  let times = 0
+  for (const u of list) {
+    if (!(from < u.to + OVERLAP_MARGIN_S && to > u.from - OVERLAP_MARGIN_S))
+      continue
+    const share = Math.max(0, Math.min(1, (Math.min(to, u.to) - Math.max(from, u.from)) / Math.max(0.1, to - from)))
+    const recent = Math.max(0, 1 - Math.abs(index - u.index) / REUSE_MEMORY)
+    worst = Math.max(worst, base * (0.5 + 0.5 * share) * (1 + 0.5 * recent))
+    times++
+  }
+  return times ? worst + 0.15 * base * Math.min(2, times - 1) : 0
+}
+
+/** How much of [from, to) of a video was shown already, 0-1 (pieces shown twice count twice, up to 1). */
+function usedShare(st: State, video: string, from: number, to: number): number {
+  const list = st.used.get(video)
+  if (!list)
+    return 0
+  let sum = 0
+  for (const u of list)
+    sum += Math.max(0, Math.min(to, u.to) - Math.max(from, u.from))
+  return Math.min(1, sum / Math.max(0.1, to - from))
 }
 
 /** What choosing this video for cut `index` costs in variety. */
@@ -166,7 +225,7 @@ function varietyCost(st: State, video: string, index: number, poolSize: number):
   }
   const fair = index / Math.max(1, poolSize)
   cost += W_OVERUSE * Math.max(0, (st.count.get(video) ?? 0) - fair)
-  return cost
+  return Math.min(VARIETY_MOST, cost)
 }
 
 function cutOf(slot: Slot, clip: ClipProfile, f: Fit): Cut {
@@ -180,6 +239,8 @@ function cutOf(slot: Slot, clip: ClipProfile, f: Fit): Cut {
     ratio: f.ratio,
     spm: Math.round(f.spm),
     error: Math.round(f.error * 100) / 100,
+    ...(slot.why ? { why: slot.why } : {}),
+    ...(slot.onStroke ? { onStroke: true } : {}),
     ...(slot.lane !== undefined ? { lane: slot.lane } : {}),
     ...(slot.ramp ? { ramp: slot.ramp } : {}),
     ...(slot.panels ? { panel: slot.panel, panels: slot.panels } : {}),
@@ -227,80 +288,82 @@ function pickFor(
   }
   const prevColor = leaving && prev ? input.colorOf?.(prev.video) : null
 
-  for (const strict of [true, false]) {
-    // Shortlist runs by a quick estimate.
-    const short: { clip: ClipProfile, run: Run, score: number, variety: number }[] = []
-    for (const clip of clips) {
-      if (banned.has(clip.id) && poolSize > banned.size)
-        continue
-      const variety = varietyCost(st, clip.id, index, poolSize)
-      for (const run of clip.runs) {
-        let est = Infinity
-        if (options.length) {
-          for (const opt of options)
-            est = Math.min(est, estimateRun(clip, run, warped, opt, input.fit))
-        }
-        else {
-          est = estimateRun(clip, run, warped, null, input.fit)
-        }
-        short.push({ clip, run, score: est + variety + rand() * JITTER, variety })
-      }
-    }
-    short.sort((a, b) => a.score - b.score)
-    short.length = Math.min(short.length, SHORTLIST)
+  const reuse = reuseBase(input.fresh)
 
-    const cands: { cut: Cut, total: number, taste: number }[] = []
-    for (const { clip, run, variety } of short) {
-      const len = run.to - run.from + 1
-      const step = Math.max(1, Math.ceil(len / STARTS_PER_RUN))
-      const offset = Math.floor(rand() * step)
-      for (let j = run.from + offset; j <= run.to; j += step) {
-        const fits: Fit[] = []
-        if (options.length) {
-          options.forEach((opt, k) => {
-            const f = fitStroke(clip, j, warped, opt, k, input.fit)
-            if (f)
-              fits.push(f)
-          })
-        }
-        else {
-          const f = fitHeld(clip, j, warped, input.fit)
+  // Shortlist runs by a quick estimate; a run mostly shown already is dearer.
+  const short: { clip: ClipProfile, run: Run, score: number, variety: number }[] = []
+  for (const clip of clips) {
+    if (banned.has(clip.id) && poolSize > banned.size)
+      continue
+    const variety = varietyCost(st, clip.id, index, poolSize)
+    const seen = st.used.has(clip.id)
+    for (const run of clip.runs) {
+      let est = Infinity
+      if (options.length) {
+        for (const opt of options)
+          est = Math.min(est, estimateRun(clip, run, warped, opt, input.fit))
+      }
+      else {
+        est = estimateRun(clip, run, warped, null, input.fit)
+      }
+      if (seen)
+        est += reuse * usedShare(st, clip.id, run.start, run.end)
+      short.push({ clip, run, score: est + variety + rand() * JITTER, variety })
+    }
+  }
+  short.sort((a, b) => a.score - b.score)
+  short.length = Math.min(short.length, SHORTLIST)
+
+  const cands: { cut: Cut, total: number, taste: number }[] = []
+  for (const { clip, run, variety } of short) {
+    const taken = (from: number, to: number) => overlaps(st, clip.id, from, to)
+    const fits: Fit[] = []
+    if (options.length) {
+      // For each tempo a clip may take: the stretches of the run nearest it.
+      options.forEach((opt, k) => {
+        for (const j of bestStarts(clip, run, opt, STARTS_PER_RUN, rand, slot.lean, taken)) {
+          const f = fitStroke(clip, j, warped, opt, k, input.fit)
           if (f)
             fits.push(f)
         }
-        for (const f of fits) {
-          const to = f.from + dur * f.rate
-          if (avoid && avoid.video === clip.id && Math.abs(avoid.from - f.from) < dur * f.rate)
-            continue
-          if (prefs && isBanned(prefs, keyOf(clip.id), f.from, to))
-            continue
-          let total = f.cost + variety + rand() * JITTER
-          let taste = f.taste
-          if (prefs)
-            taste += prefCost(prefs, keyOf(clip.id), f.from, to)
-          if (leaving)
-            taste += match * (W_MATCH * matchCost(leaving, phaseAt(clip, f.from)) + (prevColor ? W_COLOR * colorCost(prevColor, input.colorOf?.(clip.id)) : 0))
-          if (overlaps(st, clip.id, f.from, to)) {
-            if (strict)
-              continue
-            total += REUSE_COST
-          }
-          cands.push({ cut: cutOf(slot, clip, f), total, taste })
-        }
+      })
+    }
+    else {
+      const len = run.to - run.from + 1
+      const step = Math.max(1, Math.ceil(len / STARTS_PER_RUN))
+      for (let j = run.from + Math.floor(rand() * step); j <= run.to; j += step) {
+        const f = fitHeld(clip, j, warped, input.fit)
+        if (f)
+          fits.push(f)
       }
     }
-    if (cands.length) {
-      // The best beat fit, then taste among those about as good.
-      const floor = Math.min(...cands.map(c => c.total))
-      let best: Pick | null = null
-      for (const c of cands) {
-        if (c.total > floor + (input.tasteSlack ?? TASTE_SLACK))
-          continue
-        if (!best || c.total + c.taste < best.total)
-          best = { cut: c.cut, total: c.total + c.taste }
-      }
-      return best!.cut
+    for (const f of fits) {
+      const to = f.from + dur * f.rate
+      if (avoid && avoid.video === clip.id && Math.abs(avoid.from - f.from) < dur * f.rate)
+        continue
+      if (prefs && isBanned(prefs, keyOf(clip.id), f.from, to))
+        continue
+      const again = reuseCost(st, clip.id, f.from, to, index, reuse)
+      const total = f.cost + variety + again + rand() * JITTER
+      let taste = f.taste
+      if (prefs)
+        taste += prefCost(prefs, keyOf(clip.id), f.from, to)
+      if (leaving)
+        taste += match * (W_MATCH * matchCost(leaving, phaseAt(clip, f.from)) + (prevColor ? W_COLOR * colorCost(prevColor, input.colorOf?.(clip.id)) : 0))
+      cands.push({ cut: again > 0 ? { ...cutOf(slot, clip, f), again: true } : cutOf(slot, clip, f), total, taste })
     }
+  }
+  if (cands.length) {
+    // The best beat fit, then taste among those about as good.
+    const floor = Math.min(...cands.map(c => c.total))
+    let best: Pick | null = null
+    for (const c of cands) {
+      if (c.total > floor + (input.tasteSlack ?? TASTE_SLACK))
+        continue
+      if (!best || c.total + c.taste < best.total)
+        best = { cut: c.cut, total: c.total + c.taste }
+    }
+    return best!.cut
   }
   return fallback(index, input, st, banned, rand)
 }

@@ -55,6 +55,19 @@ export interface Rules {
   split: 'off' | 'auto' | '2' | '3'
   /** Split screen only where the music is intense. */
   splitIntense: boolean
+  /**
+   * A cut moves onto the device's nearest stroke bottom (within half a beat),
+   * so the picture changes as the stroke lands, not a moment before or after.
+   */
+  onStrokes: boolean
+  /** Flash cuts change clip on the beats, or on the device's stroke bottoms (every flashBeats-th). */
+  flashOn: 'beat' | 'stroke'
+  /**
+   * A small pool, 0-1: how much a piece not shown yet is worth against one
+   * already shown that lands on the beat better. 0: repeat freely for the
+   * tightest fit; 1: repeat only when nothing else is near.
+   */
+  fresh: number
 }
 
 export type PresetId = 'calm' | 'normal' | 'frantic' | 'kick' | 'beat' | 'beat2'
@@ -85,6 +98,9 @@ const BASE: Rules = {
   ramps: 'off',
   split: 'auto',
   splitIntense: false,
+  onStrokes: true,
+  flashOn: 'stroke',
+  fresh: 0.5,
 }
 
 export const PRESETS: Record<PresetId, Rules> = {
@@ -140,6 +156,9 @@ export function readRules(x: unknown, base: Rules = PRESETS.normal): Rules {
     ramps: oneOf(o.ramps, ['off', 'subtle', 'strong'] as const, base.ramps),
     split: oneOf(o.split, ['off', 'auto', '2', '3'] as const, base.split),
     splitIntense: bool(o.splitIntense, base.splitIntense),
+    onStrokes: bool(o.onStrokes, base.onStrokes),
+    flashOn: oneOf(o.flashOn, ['beat', 'stroke'] as const, base.flashOn),
+    fresh: num(o.fresh, base.fresh, 0, 1),
   }
   if (r.maxBeats < r.minBeats)
     r.maxBeats = r.minBeats
