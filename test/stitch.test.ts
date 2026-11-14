@@ -58,6 +58,38 @@ describe('stitching', () => {
     assert.ok(after.at - before.at >= 150)
   })
 
+  it('joins bottom to bottom where both clips are at theirs: no flat spot at the cut', () => {
+    // 143 strokes a minute, a cut every four strokes, on the bottoms; the second clip strokes at 150 slowed to fit.
+    const p = 60 / 143
+    const clips: Record<string, ReturnType<typeof strokesScript>> = { a: strokesScript(0, 60, 143), b: strokesScript(0, 60, 150, 4, 96) }
+    const at = (i: number, video: string, from: number, rate: number): Cut => ({ ...cut(i * 4 * p, (i + 1) * 4 * p, video, from, rate), spm: 143 })
+    const s = stitch([at(0, 'a', 10 * p, 1), at(1, 'b', 8, 143 / 150), at(2, 'a', 30 * p, 1)], v => clips[v])
+    for (const seam of [4 * p * 1000, 8 * p * 1000]) {
+      // One point at the cut, at the bottom, and the stroke keeps turning there: down into it, up out of it.
+      const i = s.findIndex(a => Math.abs(a.at - seam) <= 1)
+      assert.ok(i > 0, `no point at the cut (${seam})`)
+      assert.ok(s[i].pos <= 5, `at the cut it is at ${s[i].pos}`)
+      assert.ok(s[i - 1].pos >= 90 && s[i + 1].pos >= 90, `${s[i - 1].pos} ${s[i].pos} ${s[i + 1].pos}`)
+    }
+    // No held or doubled points anywhere: every move takes a while and goes somewhere.
+    for (let i = 1; i < s.length; i++) {
+      assert.ok(s[i].at - s[i - 1].at >= 20, `points ${s[i].at - s[i - 1].at} ms apart at ${s[i].at}`)
+      assert.notEqual(s[i].pos, s[i - 1].pos, `held at ${s[i].at}`)
+    }
+  })
+
+  it('gives a small disagreement at the cut only as much of the stroke as it needs', () => {
+    // The second clip is 30 ms late: 14 of 100 up from its bottom at the cut.
+    const a = strokesScript(0, 60, 143)
+    const p = 60 / 143
+    const s = stitch([{ ...cut(0, 4 * p, 'a', 10 * p) }, { ...cut(4 * p, 8 * p, 'a', 20 * p + 0.03) }], () => a)
+    const seam = 4 * p * 1000
+    const near = s.filter(x => Math.abs(x.at - seam) < 100)
+    // Still nearly down to the bottom (not flattened at mid-stroke), over well under the full blend.
+    assert.ok(Math.min(...near.map(x => x.pos)) <= 12, JSON.stringify(near))
+    assert.ok(near[near.length - 1].at - near[0].at <= 60, JSON.stringify(near))
+  })
+
   it('holds still for a clip without a script', () => {
     const s = stitch([cut(0, 2, 'none', 0)], () => [])
     assert.deepEqual(s, [{ at: 0, pos: 50 }, { at: 2000, pos: 50 }])

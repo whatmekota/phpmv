@@ -44,16 +44,32 @@ export function prerollFrom(cut: Cut, preroll: number): number | null {
   return at >= 0 ? at : null
 }
 
+/** A clip this close to where its cut wants it is on it, seconds (a thirtieth of a stroke at 150 a minute). */
+export const ON_TIME_S = 0.012
+/** How hard a drifting clip is pulled back: its speed bends by this share of the drift (in seconds), so it closes in about a third of a second. */
+const PULL = 3
+/** The most a clip's speed bends: on screen (it must not show), and hidden before its cut (nobody sees it, so whatever gets it there). */
+export const BEND_SHOWN = 0.12
+export const BEND_HIDDEN = 0.5
+
 /**
- * A gentle speed correction for a clip drifting off its cut: within `snap`
- * seconds the speed bends (at most ±5%) to pull it back; beyond, it's sought.
+ * The speed correction for a clip drifting off its cut. `drift` is how far
+ * ahead it is, seconds. Within `snap` its speed bends to pull it back, by
+ * up to `bend`; beyond, it's sought.
+ *
+ * A clip starts late by however long its decoder takes to get going, a
+ * different time for every file: pulled back too gently (it was ±5%, at
+ * half the drift) a clip 60 ms late was still 30 ms late a second on, and
+ * side by side in a split screen each panel was off the beat by its own
+ * amount. Now a hidden clip is pulled onto its cut before it shows, and a
+ * shown one within a few hundred ms.
  */
-export function correction(drift: number, snap = 0.25): { seek: boolean, factor: number } {
+export function correction(drift: number, snap = 0.25, bend = BEND_SHOWN): { seek: boolean, factor: number } {
   if (Math.abs(drift) > snap)
     return { seek: true, factor: 1 }
-  if (Math.abs(drift) < 0.02)
+  if (Math.abs(drift) < ON_TIME_S)
     return { seek: false, factor: 1 }
-  return { seek: false, factor: 1 - Math.max(-0.05, Math.min(0.05, drift * 0.5)) }
+  return { seek: false, factor: 1 - Math.max(-bend, Math.min(bend, drift * PULL)) }
 }
 
 /** "1:05.2" */

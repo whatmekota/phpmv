@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- **Split screen: every panel on the beat.** Each panel's clip was fitted to the strokes, but arrived late by however long its decoder took to get going (a different time for every file) and was pulled back far too gently (at most 5%, at half the drift), so a panel could sit a tenth of a stroke or more off for its whole cut, each by its own amount. A clip is now pulled onto its cut while still hidden (up to ±50% speed, with a longer lead-in, 0.7 s) and held there once shown (up to ±12%, closing in about a third of a second). Measured on real video: a clip's median distance from where its cut wants it went from 37 ms to 8 ms, and from 52 ms to 13 ms over the first 0.3 s of a cut; the same for one clip and for three side by side.
+- **Split screen: no panel off the beat.** With few portrait clips, a panel could get a clip that can't be brought to the tempo. It now takes any video that fits (the cut before's included) rather than one that doesn't; a panel still off the beat is left out and the others share the frame.
+- **The stutter a moment after a clip change.** playhound moves the device once per drawn frame, and the page's frames stalled for a few tens of ms (one to three in a row) just after each cut, when the deck that had gone under loaded its next clip and painted its first frame: the staircase in the motion graph. A deck that isn't on top is no longer painted at all, which took the stalled frames from 4–10 to 1–4 over 18 cuts in the same measurement (and the time lost in them to about a quarter). The clock itself was never the cause: it is the song's audio element, which waits on no video.
+- **Device follows the clips: no flat spot at a cut.** The join between two clips' scripts replaced 90 ms either side of every cut with a straight line, also where both clips were at their bottom there, which cut the bottom off the stroke (held around mid-stroke for 180 ms). Where the two scripts agree at the cut they now simply meet, bottom to bottom; where they don't, the join is only as wide as the jump needs at full speed.
+
 ## 0.5.0
 
 The planning:

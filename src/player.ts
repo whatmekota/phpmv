@@ -4,7 +4,7 @@ import type { MediaHandle } from './types'
 import type { Caption } from './captions'
 import { MAX_DECKS } from './lanes'
 import { rampAt } from './ramps'
-import { correction, cutIndexAt, sourceTimeAt } from './schedule'
+import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from './schedule'
 
 /**
  * The PMV player: an audio element as the master clock, and a few stacked
@@ -20,12 +20,19 @@ import { correction, cutIndexAt, sourceTimeAt } from './schedule'
  * which deck is on top; if that deck isn't ready, the one before stays up
  * a moment longer (a held frame is better than black).
  *
- * A small drift bends a deck's speed (±5%), a large one is sought. Only
- * the clips the decks are on are open (MediaHandles), a handful at most.
+ * A small drift bends a deck's speed (up to ±12% on screen, ±50% while it
+ * is hidden, so it is on its cut by the time it shows), a large one is
+ * sought. Every deck is held to its own cut all the time, the panels of a
+ * split screen each to theirs. Only the clips the decks are on are open
+ * (MediaHandles), a handful at most.
  */
 
-/** How long before its cut a deck that had to change clip starts playing, seconds of song. */
-const LEAD = 0.5
+/**
+ * How long before its cut a deck that had to change clip starts playing,
+ * seconds of song: long enough for its decoder to get going and for the
+ * clip to be pulled onto its cut (schedule.correction) while still hidden.
+ */
+const LEAD = 0.7
 
 export interface PlayerDeps {
   open: (video: string) => Promise<MediaHandle | null>
@@ -409,7 +416,7 @@ export function createPlayer(deps: PlayerDeps): Player {
           d.el.currentTime = expected
         return
       }
-      const c = correction(d.el.currentTime - expected)
+      const c = correction(d.el.currentTime - expected, 0.25, shownDecks.has(d) ? BEND_SHOWN : BEND_HIDDEN)
       if (c.seek && !d.el.seeking)
         d.el.currentTime = expected
       d.el.playbackRate = Math.max(0.0625, Math.min(16, cut.rate * rampAt(cut.ramp, t) * rate * c.factor))

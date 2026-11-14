@@ -173,6 +173,8 @@ export const CSS = `
 .phpmv-deck { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
 .phpmv-deck.phpmv-on { z-index: 3; }
 .phpmv-deck.phpmv-under { z-index: 2; }
+/* A deck that isn't on top is not painted at all: it gets its next clip ready (a new source, a seek, its first frames) without the page's frames waiting on it, which showed as a stutter in the device's motion a moment after each cut. */
+.phpmv-deck:not(.phpmv-on):not(.phpmv-under) { visibility: hidden; }
 .phpmv-flash { position: absolute; inset: 0; z-index: 4; opacity: 0; pointer-events: none; background: #fff; }
 .phpmv-screen.phpmv-fill .phpmv-deck, .phpmv-deck.phpmv-panel { object-fit: cover; }
 /* Captions: big words on the beat, readable on any clip. */

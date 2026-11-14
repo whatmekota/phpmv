@@ -177,6 +177,15 @@ function remember(st: State, cut: Cut, index: number) {
   st.count.set(cut.video, (st.count.get(cut.video) ?? 0) + 1)
 }
 
+/** Take a cut back out of what was shown (a panel dropped again). */
+function forget(st: State, cut: Cut, index: number) {
+  const list = st.used.get(cut.video)
+  const at = list?.findIndex(u => u.index === index && u.from === cut.from) ?? -1
+  if (list && at >= 0)
+    list.splice(at, 1)
+  st.count.set(cut.video, Math.max(0, (st.count.get(cut.video) ?? 1) - 1))
+}
+
 function overlaps(st: State, video: string, from: number, to: number): boolean {
   const list = st.used.get(video)
   if (!list)
@@ -432,6 +441,21 @@ function lockedBySlot(input: PlanInput): (Cut | null)[] {
   return out
 }
 
+/** Strokes this far off the targets on average (periods) show as out of sync beside a panel that is on them. */
+const PANEL_OFF = 0.12
+
+/**
+ * A split-screen panel whose clip isn't with the rhythm its slot has: its
+ * strokes land off the targets, or nothing could be fitted at all (a clip
+ * at its own pace). Side by side with panels that are on the beat it is the
+ * one that looks wrong.
+ */
+function offBeat(input: PlanInput, i: number, c: Cut): boolean {
+  if (!input.targets[i]?.options.length)
+    return false
+  return c.ratio === 0 || c.error >= PANEL_OFF
+}
+
 /** A clip segment for every slot. Slots no clip can fill are left out (with an empty pool, all of them). */
 export function plan(input: PlanInput): Cut[] {
   const rand = rng(input.seed)
@@ -441,13 +465,46 @@ export function plan(input: PlanInput): Cut[] {
     if (c)
       remember(st, c, i)
   })
-  for (let i = 0; i < input.slots.length; i++) {
-    if (cuts[i])
-      continue
-    const c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand, undefined, cuts[i - 1])
-    if (c) {
-      cuts[i] = c
-      remember(st, c, i)
+  const slots = input.slots
+  for (let i = 0; i < slots.length; i++) {
+    if (!cuts[i]) {
+      let c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand, undefined, cuts[i - 1])
+      // A panel that came out off the beat (a small pool, most of it kept
+      // for the panels around): any video but the ones beside it, the cut
+      // before's included. On the beat matters more than a new face.
+      if (c && slots[i].panels && offBeat(input, i, c)) {
+        const beside = new Set<string>()
+        for (let j = i - 1; j >= 0 && slots[j].start === slots[i].start; j--) {
+          if (cuts[j])
+            beside.add(cuts[j]!.video)
+        }
+        const again = pickFor(i, input, st, beside, rand, undefined, cuts[i - 1])
+        if (again && !offBeat(input, i, again))
+          c = again
+      }
+      if (c) {
+        cuts[i] = c
+        remember(st, c, i)
+      }
+    }
+    // The last panel of a split screen: panels still off the beat go, and
+    // the rest share the frame (lanes.ts).
+    if (slots[i].panels && (i + 1 >= slots.length || slots[i + 1].start !== slots[i].start)) {
+      const group: number[] = []
+      for (let j = i; j >= 0 && slots[j].start === slots[i].start; j--)
+        group.push(j)
+      const filled = group.filter(j => cuts[j])
+      let off = filled.filter(j => !cuts[j]!.locked && offBeat(input, j, cuts[j]!))
+      // None of them on it: the nearest stays, alone.
+      if (off.length && off.length === filled.length) {
+        const score = (j: number) => (cuts[j]!.ratio === 0 ? 1 : cuts[j]!.error)
+        const best = off.reduce((x, y) => (score(y) < score(x) ? y : x))
+        off = off.filter(j => j !== best)
+      }
+      for (const j of off) {
+        forget(st, cuts[j]!, j)
+        cuts[j] = null
+      }
     }
   }
   return cuts.filter((c): c is Cut => !!c)

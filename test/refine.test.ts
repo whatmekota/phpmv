@@ -154,3 +154,31 @@ describe('the plan at a glance', () => {
     assert.equal(Math.round(localBpm(analysis(20, 150), 4, 8)), 150)
   })
 })
+
+describe('split screen', () => {
+  it('shows side by side only panels whose strokes are on the beat', async () => {
+    const { splitSlots } = await import('../src/cuts.ts')
+    const song = analysis(64, 143)
+    const slots = splitSlots(refineCuts(song, placeCuts(song), PRESETS.normal), 3, false, PRESETS.normal.intenseFrom)
+    const targets = targetsFor(slots, null)
+    const clip = (id: string, spm: number) => ({ ...profileClip(id, strokesScript(0, 300, spm), 302), portrait: true })
+    // Three clips at the tempo, three that can't be brought to it (nor to half or double).
+    const clips = [clip('on1', 143), clip('on2', 140), clip('on3', 147), clip('x1', 104), clip('x2', 107), clip('x3', 101)]
+    const cuts = plan({ slots, targets, clips, seed: 2, fit: { maxNudge: 0.15 }, repeatAfter: 5 })
+    assert.ok(cuts.length >= slots.length / 3)
+    const groups = new Map<number, Cut[]>()
+    for (const c of cuts)
+      groups.set(c.start, [...(groups.get(c.start) ?? []), c])
+    assert.equal(groups.size, slots.length / 3)
+    for (const g of groups.values()) {
+      // Every panel of a cut on the beat, at the tempo, each another video.
+      for (const c of g) {
+        assert.ok(c.ratio > 0 && c.error < 0.12, `panel at ${c.start}: ${c.video} error ${c.error}`)
+        assert.ok(Math.abs(c.spm * (c.ratio < 1 ? 2 : c.ratio > 1 ? 0.5 : 1) - 143) < 3, `${c.video} at ${c.spm}/min`)
+      }
+      assert.equal(new Set(g.map(c => c.video)).size, g.length)
+    }
+    // Mostly still a split screen.
+    assert.ok([...groups.values()].filter(g => g.length >= 2).length > groups.size / 2)
+  })
+})

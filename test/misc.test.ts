@@ -38,6 +38,16 @@ describe('schedule', () => {
     assert.ok(correction(0.1).factor < 1)
     assert.ok(correction(-0.1).factor > 1)
     assert.equal(correction(0.5).seek, true)
+    // 60 ms late: on screen it closes within about half a second, hidden (before its cut) faster still.
+    const late = (bend: number, seconds: number) => {
+      let drift = -0.06
+      for (let t = 0; t < seconds; t += 1 / 60)
+        drift += (correction(drift, 0.25, bend).factor - 1) / 60
+      return Math.abs(drift)
+    }
+    assert.ok(late(0.12, 0.5) < 0.02, `${late(0.12, 0.5)}`)
+    assert.ok(late(0.5, 0.3) < 0.025, `${late(0.5, 0.3)}`)
+    assert.ok(Math.abs(correction(-0.2).factor - 1) <= 0.12 + 1e-9)
   })
 
   it('formats a clock', () => {

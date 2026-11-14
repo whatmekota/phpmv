@@ -9,15 +9,23 @@ import { positionAt } from './strokes'
  * script, moved to where the cut plays and stretched by its speed, joined
  * end to end.
  *
- * At a cut the two scripts rarely agree on where the stroke is, and a jump
- * there would slam the device. So around each cut point the last BLEND_MS of
- * one and the first of the next are replaced by a straight move between
- * them, and a final pass keeps every move under a speed limit by making it
- * shallower (its timing kept, as playhound's own music script does).
+ * Where the two scripts agree at a cut (the usual case: a cut lands on a
+ * stroke bottom and both clips are at theirs), they simply meet there, one
+ * point at the cut, bottom to bottom. Where they don't, a jump would slam
+ * the device: around the cut the end of one and the start of the next are
+ * replaced by a straight move between them, only as wide as the jump needs
+ * at full speed (at most BLEND_MS each side), so a small disagreement
+ * doesn't flatten the stroke that ends there. A final pass keeps every move
+ * under a speed limit by making it shallower (its timing kept, as
+ * playhound's own music script does).
  */
 
-/** Each side of a cut point given over to the join, ms. */
+/** The most of each side of a cut point given over to the join, ms. */
 export const BLEND_MS = 90
+/** Two pieces this close at the cut (position units) just meet there. */
+export const SEAM_CLOSE = 6
+/** Points closer than this are one point, ms. */
+const NEAR_MS = 15
 /** The fastest move allowed, position units per ms: a full stroke in 150 ms. */
 export const MAX_SPEED = 100 / 150
 
@@ -70,23 +78,29 @@ export function stitch(cuts: readonly Cut[], scriptOf: (video: string) => readon
     const actions = scriptOf(c.video)
     return actions.length ? piece(c, actions) : [{ at: c.start * 1000, pos: 50 }, { at: c.end * 1000, pos: 50 }]
   })
-  // Half-width of the join at the end of cut i: short cuts give less to it,
-  // so their own strokes still show.
+  // Half-width of the join at the end of cut i: nothing where the two meet,
+  // else what the jump takes at full speed; short cuts give less to it, so
+  // their own strokes still show.
   const lenMs = (i: number) => (cuts[i].end - cuts[i].start) * 1000
-  const join = (i: number) => Math.min(blend, lenMs(i) / 4, lenMs(i + 1) / 4)
+  const endPos = (i: number) => pieces[i][pieces[i].length - 1].pos
+  const jump = (i: number) => Math.abs(pieces[i + 1][0].pos - endPos(i))
+  const join = (i: number) => (jump(i) <= SEAM_CLOSE ? 0 : Math.min(blend, lenMs(i) / 4, lenMs(i + 1) / 4, jump(i) / maxSpeed))
   const out: Action[] = []
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i]
+    const last = i + 1 >= pieces.length
     const head = i > 0 ? cuts[i].start * 1000 + join(i - 1) : -Infinity
-    const tail = i + 1 < pieces.length ? cuts[i].end * 1000 - join(i) : Infinity
-    if (i > 0)
+    const tail = last ? Infinity : cuts[i].end * 1000 - join(i)
+    // After a join: where this piece is when the move into it ends. (Meeting at the cut, the piece before put the point there.)
+    // A point of its own a moment later does as well: no two points a few ms apart.
+    const kept = p.filter(a => a.at > head && a.at < tail)
+    if (i > 0 && join(i - 1) > 0 && !(kept.length && kept[0].at - head < NEAR_MS))
       out.push({ at: head, pos: positionAt(p, head) })
-    for (const a of p) {
-      if (a.at > head && a.at < tail)
-        out.push(a)
-    }
-    if (i + 1 < pieces.length)
-      out.push({ at: tail, pos: positionAt(p, tail) })
+    out.push(...kept)
+    if (!last && kept.length && tail - kept[kept.length - 1].at < NEAR_MS && join(i) > 0)
+      continue
+    if (!last)
+      out.push({ at: tail, pos: join(i) > 0 ? positionAt(p, tail) : (endPos(i) + pieces[i + 1][0].pos) / 2 })
   }
   // Whole ms, strictly increasing.
   const clean: Action[] = []
