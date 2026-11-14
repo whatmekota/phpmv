@@ -582,7 +582,11 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     stepClips.append(h('div', { class: 'phpmv-pool' },
       h('div', { class: 'phpmv-pool-count' }, h('strong', { class: 'phpmv-num' }, String(list.length)), ` scripted video${list.length === 1 ? '' : 's'}`,
         pool.shape !== 'any' ? h('span', { class: 'phpmv-muted' }, ` · ${pool.shape} checked when you make it`) : null,
-        bad ? h('span', { class: 'phpmv-muted' }, ` · ${bad} that won’t play here left out`) : null),
+        bad ? h('span', { class: 'phpmv-muted' }, ` · ${bad} that won’t play here left out `) : null,
+        bad ? h('button', { type: 'button', class: 'phpmv-link', title: 'Forget which clips wouldn’t play and let them be picked again; one that still won’t is left out again', onclick: () => {
+          app.retryUnplayable()
+          buildClips()
+        } }, 'Try them again') : null),
       list.length ? strip : null,
       advice ? h('div', { class: `phpmv-advice phpmv-${advice.level}` }, advice.text) : null))
   }
@@ -1351,8 +1355,14 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   }
 
   let lastAnalysis: unknown = null
+  let libSeen = app.libraryVersion()
   function update() {
     const st = app.state()
+    // Videos added, removed or newly scripted while the page is open: the clip count and the PMV list follow.
+    if (libSeen !== app.libraryVersion()) {
+      libSeen = app.libraryVersion()
+      void loadLists()
+    }
     if (st.settings.mode !== builtMode) {
       pickerOpen = false
       buildAll()

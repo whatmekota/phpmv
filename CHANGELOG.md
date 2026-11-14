@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- **A clip that failed to load isn't written off.** Any clip whose video stopped with an error was remembered as one that won't play and left out of every later plan, also when the error said nothing about the clip: the page closing or reloading mid-play (which takes the clip's link with it), a drive that was asleep. Only a clip that can't be decoded, or isn't a format that plays here, is remembered now; the rest are skipped for that cut and tried again next time. **Try them again**, beside the count of clips left out (the Clips step), forgets the list; one that still won't play is left out again.
+- **The page follows the library.** Videos added, removed or newly scripted while the PMV page is open show in the clip count and the list of PMVs to re-video, without leaving the page and coming back.
+
 ## 0.6.0
 
 Uses what playhound 2.2.4 (plugin API 5) knows, where it's there; on 2.2.3 everything works as in 0.5.1. phpmv looks for each piece rather than asking for the newer playhound.

@@ -254,7 +254,9 @@ export function createApp(ctx: PluginContext) {
     }
     return library.map(v => (sizes.has(v.id) ? { ...v, ...sizes.get(v.id) } : v))
   }
+  let libraryVersion = 0
   ctx.library.onChange(() => {
+    libraryVersion++
     library = null
     profiles.clear()
     changed()
@@ -825,7 +827,15 @@ export function createApp(ctx: PluginContext) {
     },
     videos,
     title: (id: string) => titles.get(id) ?? id,
+    /** Goes up whenever the library changes: the page reads its lists again. */
+    libraryVersion: () => libraryVersion,
     unplayable: () => unplayable as ReadonlySet<string>,
+    /** Forget which clips wouldn't play: they may be picked again (one that still won't is left out again). */
+    retryUnplayable() {
+      unplayable.clear()
+      ctx.storage.set('unplayable', []).catch(() => {})
+      changed()
+    },
 
     volume: () => vol,
     /** The device's strokes for the song (Make): the chosen strokes per beat, the rate it gets, the ceiling. */

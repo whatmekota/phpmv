@@ -120,7 +120,16 @@ export function createPlayer(deps: PlayerDeps): Player {
       // Emptying a deck can report an error too: only a real clip counts.
       if (!deck.video || !el.getAttribute('src'))
         return
-      deps.unplayable(deck.video, el.error?.message || 'it would not play')
+      // Only a clip that can't be decoded or isn't a format this plays is
+      // remembered as unplayable. A read that failed (the page going away
+      // and taking the clip's link with it, a drive asleep) says nothing
+      // about the clip: it is skipped for now and tried again next time.
+      const code = el.error?.code ?? 0
+      const itself = !leaving && (code === 3 || code === 4)
+      if (itself)
+        deps.unplayable(deck.video, el.error?.message || 'it would not play')
+      else
+        deps.log(`${deck.video} stopped loading (${el.error?.message || `error ${code}`}); skipped for now`)
       failed.add(deck.video)
       release(deck)
     })
@@ -145,6 +154,13 @@ export function createPlayer(deps: PlayerDeps): Player {
   let lastEmit = 0
   let lastCut = -2
   let destroyed = false
+  /** The page is going away: what fails now fails because of that. */
+  let leaving = false
+  const onLeave = () => (leaving = true)
+  const onBack = () => (leaving = false)
+  window.addEventListener('pagehide', onLeave)
+  window.addEventListener('beforeunload', onLeave)
+  window.addEventListener('pageshow', onBack)
   const opens = new Map<string, Open>()
   /** Clips that failed in this player: their cuts hold the cut before. */
   const failed = new Set<string>()
@@ -578,6 +594,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     },
     destroy() {
       destroyed = true
+      leaving = true
+      window.removeEventListener('pagehide', onLeave)
+      window.removeEventListener('beforeunload', onLeave)
+      window.removeEventListener('pageshow', onBack)
       cancelAnimationFrame(raf)
       raf = 0
       audio.pause()
