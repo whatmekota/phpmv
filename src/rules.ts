@@ -68,6 +68,12 @@ export interface Rules {
    * tightest fit; 1: repeat only when nothing else is near.
    */
   fresh: number
+  /**
+   * Go by the song's sections when playhound names them (2.2.4 on): short
+   * cuts through a drop whatever its loudness, long ones through a
+   * breakdown, shortening through a build.
+   */
+  sections: boolean
 }
 
 export type PresetId = 'calm' | 'normal' | 'frantic' | 'kick' | 'beat' | 'beat2'
@@ -101,6 +107,7 @@ const BASE: Rules = {
   onStrokes: true,
   flashOn: 'stroke',
   fresh: 0.5,
+  sections: true,
 }
 
 export const PRESETS: Record<PresetId, Rules> = {
@@ -159,6 +166,7 @@ export function readRules(x: unknown, base: Rules = PRESETS.normal): Rules {
     onStrokes: bool(o.onStrokes, base.onStrokes),
     flashOn: oneOf(o.flashOn, ['beat', 'stroke'] as const, base.flashOn),
     fresh: num(o.fresh, base.fresh, 0, 1),
+    sections: bool(o.sections, base.sections),
   }
   if (r.maxBeats < r.minBeats)
     r.maxBeats = r.minBeats

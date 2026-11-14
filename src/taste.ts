@@ -1,5 +1,6 @@
 import type { Slot } from './cuts'
 import type { ClipProfile } from './strokes'
+import type { MusicSection } from './types'
 import { strokeSpeed } from './strokes'
 
 /**
@@ -37,8 +38,27 @@ export function intensityOf(speed: number, range: { lo: number, hi: number }): n
  * breakdowns, the hardest from a drop for two bars, and rising through the
  * build-up (four bars) into it.
  */
-export function intensityTargets(slots: readonly Slot[], facts: { drops: readonly number[] }, beat: number): number[] {
+export function intensityTargets(slots: readonly Slot[], facts: { drops: readonly number[], sections?: readonly MusicSection[] | null }, beat: number): number[] {
   const bar = 4 * Math.max(0.2, beat)
+  const sections = facts.sections
+  if (sections?.length) {
+    // By the song's shape: the hardest clips through a drop (hardest of all as it lands), calm ones in a
+    // breakdown, rising through a build from where the music is to nearly a drop's; else the music's energy.
+    return slots.map((s) => {
+      const mid = (s.start + s.end) / 2
+      const sec = sections.find(x => mid >= x.start && mid < x.end)
+      let want = s.inGap ? Math.min(0.25, s.energy) : s.energy
+      if (sec?.kind === 'drop')
+        want = Math.max(want, s.start < sec.start + 2 * bar ? 0.95 : 0.8)
+      else if (sec?.kind === 'breakdown')
+        want = Math.min(want, 0.25)
+      else if (sec?.kind === 'build')
+        want = Math.max(Math.min(want, 0.5), 0.4 + 0.5 * Math.min(1, (mid - sec.start) / Math.max(0.1, sec.end - sec.start)))
+      else if (sec?.kind === 'intro' || sec?.kind === 'outro')
+        want = Math.min(want, 0.6)
+      return Math.max(0, Math.min(1, want))
+    })
+  }
   return slots.map((s) => {
     let want = s.inGap ? Math.min(0.25, s.energy) : s.energy
     for (const d of facts.drops) {

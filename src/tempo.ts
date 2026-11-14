@@ -38,6 +38,29 @@ const inGap = (a: Pick<MusicAnalysis, 'gaps'>, t: number) => a.gaps.some(g => t 
 export function scaleTempo(a: MusicAnalysis, factor: TempoFactor): MusicAnalysis {
   if (factor === 1 || a.beats.length < 2)
     return a
+  return withShape(a, regrid(a, factor))
+}
+
+/** The song's shape (API 5) on a new beat grid: bar confidence from the nearest old beat, each section's first beat found again. */
+function withShape(old: MusicAnalysis, a: MusicAnalysis): MusicAnalysis {
+  const out = { ...a }
+  if (old.barConfidence?.length === old.beats.length) {
+    let k = 0
+    out.barConfidence = a.beats.map((t) => {
+      while (k + 1 < old.beats.length && Math.abs(old.beats[k + 1] - t) <= Math.abs(old.beats[k] - t))
+        k++
+      return old.barConfidence![k]
+    })
+  }
+  else {
+    delete out.barConfidence
+  }
+  if (old.sections)
+    out.sections = old.sections.map(s => ({ ...s, beat: a.beats.findIndex(t => t >= s.start - 0.04 && t < s.end - 0.04) }))
+  return out
+}
+
+function regrid(a: MusicAnalysis, factor: TempoFactor): MusicAnalysis {
   const n = beatNumbers(a.barPos)
   if (factor === 0.5) {
     const beats: number[] = []

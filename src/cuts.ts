@@ -1,6 +1,6 @@
 import type { Knot } from './ramps'
 import type { Rules } from './rules'
-import type { MusicAnalysis } from './types'
+import type { MusicAnalysis, MusicSection } from './types'
 import { beatsFor, PRESETS } from './rules'
 import { median } from './strokes'
 
@@ -113,12 +113,52 @@ export function beatIntensity(a: Pick<MusicAnalysis, 'beats' | 'energy' | 'stren
   return out
 }
 
-/** Beat indices that start bars. Falls back to every fourth beat when the bar lines aren't to be trusted. */
-export function downbeats(a: Pick<MusicAnalysis, 'beats' | 'barPos' | 'confidence'>): number[] {
+/** Bar lines surer than this (playhound's barConfidence, 0–1) are gone by. */
+export const BAR_SURE = 0.3
+
+/**
+ * Where the bar lines are sure, per beat: playhound's barConfidence (API
+ * 5) when it has one, else null (not known: the whole song is judged by
+ * its beat confidence, as before).
+ */
+function barSure(a: Pick<MusicAnalysis, 'beats' | 'barConfidence'>): boolean[] | null {
+  const c = a.barConfidence
+  return Array.isArray(c) && c.length === a.beats.length ? c.map(x => x >= BAR_SURE) : null
+}
+
+/**
+ * Beat indices that start bars. Falls back to every fourth beat when the bar
+ * lines aren't to be trusted. With playhound's bar confidence, that is
+ * judged stretch by stretch: where the downbeat isn't clear, bars are
+ * counted in fours from where the stretch (or the song's section) starts,
+ * which is where the music itself turns, rather than from a guessed one.
+ */
+export function downbeats(a: Pick<MusicAnalysis, 'beats' | 'barPos' | 'confidence' | 'barConfidence' | 'sections'>): number[] {
   const marked: number[] = []
   for (let i = 0; i < a.beats.length; i++) {
     if (a.barPos[i] === 0)
       marked.push(i)
+  }
+  const sure = barSure(a)
+  if (sure) {
+    const starts = new Set((a.sections ?? []).map(s => s.beat).filter(b => b >= 0))
+    const out: number[] = []
+    let count = 0
+    for (let i = 0; i < a.beats.length; i++) {
+      if (sure[i]) {
+        if (a.barPos[i] === 0)
+          out.push(i)
+        count = 0
+        continue
+      }
+      // Unsure: in fours from where the unsure stretch, or a section, starts.
+      if (i === 0 || sure[i - 1] || starts.has(i))
+        count = 0
+      if (count % 4 === 0)
+        out.push(i)
+      count++
+    }
+    return out
   }
   if (a.confidence >= 0.2 && marked.length >= a.beats.length / 8)
     return marked
@@ -126,6 +166,42 @@ export function downbeats(a: Pick<MusicAnalysis, 'beats' | 'barPos' | 'confidenc
   for (let i = 0; i < a.beats.length; i += 4)
     every.push(i)
   return every
+}
+
+/**
+ * How hard the music goes for cutting, per beat: its intensity, bent by
+ * the section it is in when playhound names them. A drop cuts short
+ * whatever its loudness (at least `intenseFrom`), a breakdown long (under
+ * `calmBelow`), and a build shortens as it goes, from calm to intense over
+ * its last quarter. Elsewhere the intensity as it is.
+ */
+export function cutIntensity(a: Pick<MusicAnalysis, 'beats'>, intensity: readonly number[], sections: readonly MusicSection[] | null | undefined, r: Pick<Rules, 'calmBelow' | 'intenseFrom' | 'sections'>): number[] {
+  if (!sections?.length || !r.sections)
+    return [...intensity]
+  const out = [...intensity]
+  let k = 0
+  for (let i = 0; i < a.beats.length; i++) {
+    const t = a.beats[i]
+    while (k + 1 < sections.length && t >= sections[k].end - 1e-6)
+      k++
+    const s = sections[k]
+    if (t < s.start - 1e-6 || t >= s.end)
+      continue
+    if (s.kind === 'drop') {
+      out[i] = Math.max(out[i], Math.min(1, r.intenseFrom + 0.02))
+    }
+    else if (s.kind === 'breakdown') {
+      out[i] = Math.min(out[i], Math.max(0, r.calmBelow - 0.02))
+    }
+    else if (s.kind === 'build') {
+      const along = (t - s.start) / Math.max(0.1, s.end - s.start)
+      const lo = Math.max(0, r.calmBelow - 0.02)
+      const hi = Math.min(1, r.intenseFrom + 0.02)
+      // In steps of a quarter of the build, so a cut's length holds for a phrase.
+      out[i] = lo + (hi - lo) * Math.min(1, Math.floor(along * 4) / 3)
+    }
+  }
+  return out
 }
 
 interface Bar {
@@ -324,7 +400,9 @@ export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
   const intensity = beatIntensity(a)
   const byBar = r.snap === 'bar'
   const beatInGap = a.beats.map(t => a.gaps.some(g => t >= g.start && t < g.end))
-  const units = byBar ? barsOf(a, intensity) : beatUnits(a, intensity)
+  // How long cuts are goes by the song's sections too; a slot's own energy (how deep its clip should stroke) stays the music's.
+  const forCuts = cutIntensity(a, intensity, a.sections, r)
+  const units = byBar ? barsOf(a, forCuts) : beatUnits(a, forCuts)
   const slots: Slot[] = []
   const push = (s: Slot) => {
     if (s.end - s.start > 1e-6)
@@ -757,7 +835,9 @@ export function refineCuts(a: MusicAnalysis, slots: readonly Slot[], r: Rules, o
       onStroke[0] = true
   }
 
-  const downs = downbeats(a).map(i => a.beats[i])
+  // A bar line is one for saying so only where playhound is sure of it.
+  const sure = barSure(a)
+  const downs = downbeats(a).filter(i => !sure || sure[i]).map(i => a.beats[i])
   return segs.map((g, i) => {
     let count = 0
     for (const t of a.beats) {

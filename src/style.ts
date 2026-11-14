@@ -227,6 +227,8 @@ export const CSS = `
 .phpmv-tl-track { position: relative; height: 100%; min-width: 100%; }
 .phpmv-tick { position: absolute; top: 0; height: 100%; padding: 1px 0 0 3px; border-left: 1px dashed var(--faint); font-size: 10px; color: color-mix(in srgb, var(--text) 50%, transparent); pointer-events: none; font-variant-numeric: tabular-nums; }
 .phpmv-breakdown { position: absolute; top: 16px; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--faint) 6px 7px); pointer-events: auto; }
+/* A build into a drop: rising. */
+.phpmv-build { position: absolute; top: 16px; bottom: 0; background: linear-gradient(to top right, transparent 50%, color-mix(in srgb, var(--accent) 16%, transparent)); pointer-events: auto; }
 .phpmv-dropmark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: color-mix(in srgb, var(--accent) 80%, #fff); z-index: 3; pointer-events: none; }
 .phpmv-dropmark span { position: absolute; top: 1px; right: 5px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); }
 .phpmv-tl-energy { position: absolute; left: 0; bottom: 0; height: 28px; pointer-events: none; }

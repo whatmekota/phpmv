@@ -564,6 +564,45 @@ export interface MusicAnalysis {
   confidence: number
   /** Stretches with no rhythm worth following, seconds. */
   gaps: { start: number, end: number }[]
+  /**
+   * API 5 (playhound 2.2.4), so optional here: phpmv declares API 4 and
+   * looks for these. How sure `barPos` is at each beat, 0–1.
+   */
+  barConfidence?: number[]
+  /** API 5: the song's shape, in order, covering all of it. */
+  sections?: MusicSection[]
+}
+
+/** A stretch of a song (API 5). Made of four-bar phrases rated by loudness against the rest of the song. */
+export interface MusicSection {
+  /** Seconds. */
+  start: number
+  end: number
+  kind: 'intro' | 'verse' | 'build' | 'drop' | 'breakdown' | 'outro'
+  /** How loud it is against the rest of the song, 0–1. */
+  level: number
+  /** Index of its first beat in `beats`; -1 when it has none. */
+  beat: number
+}
+
+/** The strokes behind music.plan's script (API 5). Times in ms; rests are left out. */
+export interface MusicStroke {
+  at: number
+  top: number
+  end: number
+  /** Index in `beats` of the beat its bottom is on; -1 for one between beats. */
+  beat: number
+  /** How deep it was planned, 0–1. */
+  depth: number
+}
+
+/** A library video's strokes (library.strokes, API 5), from its stroke script. Times in ms. */
+export interface StrokeProfile {
+  duration: number
+  spm: number
+  strokes: { at: number, top: number, end: number, depth: number }[]
+  tempo: number[]
+  tempoStep: number
 }
 
 /** How music.script strokes; anything left out is the user's own music motion setting. */
@@ -743,6 +782,8 @@ export interface PluginContext {
      * Null if it isn't in the library.
      */
     open: (videoId: string) => Promise<MediaHandle | null>
+    /** API 5, so it may be missing: a video's strokes, worked out once and kept by playhound. */
+    strokes?: (videoId: string) => Promise<StrokeProfile | null>
   }
   /** What plays. */
   playback: {
@@ -911,6 +952,8 @@ export interface PluginContext {
      * music" makes it: `at` ms, `pos` 0–100, within the user's speed ceiling.
      */
     script: (analysis: MusicAnalysis, opts?: MusicScriptOptions) => { at: number, pos: number }[]
+    /** API 5, so it may be missing: the same script with the strokes it is made of. */
+    plan?: (analysis: MusicAnalysis, opts?: MusicScriptOptions) => { actions: { at: number, pos: number }[], strokes: MusicStroke[] }
   }
   /** Getting files out (API 4). */
   files: {

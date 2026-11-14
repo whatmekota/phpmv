@@ -311,6 +311,59 @@ export function profileClip(id: string, actions: readonly Action[], durationS: n
   return { id, duration, strokes, runs, chainEnd, at, pos }
 }
 
+/** playhound's stroke profile of a video (library.strokes, API 5): times in ms. */
+export interface HostStrokes {
+  duration: number
+  strokes: readonly { at: number, top: number, end: number, depth: number }[]
+}
+
+/**
+ * The same view of a clip from playhound's stroke profile, which it keeps
+ * between runs: no script to read and parse for every clip of the pool.
+ *
+ * It has each stroke's bottom, top and depth but not the script's points, so:
+ * - a hold at the bottom (the way up much longer than the way down, by
+ *   over HOLD_MS) is taken off the stroke's start, as strokesOf does with
+ *   the points before it;
+ * - where the stroke is at any moment (match cuts) is read off straight
+ *   lines bottom to top to bottom, the bottom put low in the range.
+ */
+export function profileFromStrokes(id: string, host: HostStrokes, durationS: number | null): ClipProfile {
+  const strokes: Stroke[] = []
+  const at: number[] = []
+  const pos: number[] = []
+  const point = (ms: number, p: number) => {
+    if (at.length && ms <= at[at.length - 1])
+      return
+    at.push(Math.round(ms))
+    pos.push(Math.round(Math.max(0, Math.min(100, p))))
+  }
+  for (const s of host.strokes) {
+    if (!(s.end > s.top && s.top > s.at))
+      continue
+    const down = s.end - s.top
+    const held = s.top - s.at - down > HOLD_MS
+    const startMs = held ? s.top - down : s.at
+    const bottom = Math.max(0, Math.min(10, 100 - s.depth))
+    point(s.at, bottom)
+    if (held)
+      point(startMs, bottom)
+    point(s.top, bottom + s.depth)
+    point(s.end, bottom)
+    const period = (s.end - startMs) / 1000
+    if (period <= 2.5 && period >= 0.12 && s.depth >= 10)
+      strokes.push({ start: startMs / 1000, end: s.end / 1000, amp: s.depth, pos: bottom })
+  }
+  const runs = runsOf(strokes)
+  const chainEnd = Array.from<number>({ length: strokes.length })
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    const next = strokes[i + 1]
+    chainEnd[i] = next && touches(strokes[i], next) && next.amp >= 15 && strokes[i].amp >= 15 ? chainEnd[i + 1] : i
+  }
+  const duration = durationS && durationS > 0 ? durationS : host.duration / 1000
+  return { id, duration, strokes, runs, chainEnd, at: Int32Array.from(at), pos: Uint8Array.from(pos) }
+}
+
 /**
  * Where a clip's stroke is at `t` seconds of it, 0-100, and which way it
  * moves (1 up, -1 down, 0 still): what a match cut lines up.

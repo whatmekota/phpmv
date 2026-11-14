@@ -1,5 +1,5 @@
 import type { Cut } from './planner'
-import type { MusicAnalysis } from './types'
+import type { MusicAnalysis, MusicSection } from './types'
 import { beatIntensity } from './cuts'
 
 /**
@@ -14,15 +14,60 @@ export interface SongFacts {
   clarity: 'clear' | 'fairly clear' | 'unclear'
   /** Stretches with no beat, or a long quiet one: seconds. */
   breakdowns: { start: number, end: number }[]
-  /** Where the beat comes back in after a breakdown: seconds. */
+  /** Where the beat comes back in after a breakdown: seconds. With sections, where each drop starts. */
   drops: number[]
+  /** Rising into a drop (playhound's sections; none without them). */
+  builds: { start: number, end: number }[]
+  /** The song's shape as playhound hears it (API 5), same kinds joined; null without it. */
+  sections: MusicSection[] | null
 }
 
 /** A quiet stretch this long counts as a breakdown. */
 const QUIET_S = 8
 const QUIET = 0.3
 
+/** playhound's sections, checked and with neighbours of a kind joined; null when there are none worth going by. */
+export function sectionsOf(a: Pick<MusicAnalysis, 'sections' | 'duration'>): MusicSection[] | null {
+  const raw = a.sections
+  if (!Array.isArray(raw) || !raw.length)
+    return null
+  const out: MusicSection[] = []
+  for (const s of raw) {
+    if (!s || !(s.end > s.start) || typeof s.kind !== 'string')
+      continue
+    const last = out[out.length - 1]
+    if (last && last.kind === s.kind && s.start <= last.end + 0.05) {
+      const span = s.end - last.start
+      out[out.length - 1] = { ...last, end: s.end, level: (last.level * (last.end - last.start) + s.level * (s.end - s.start)) / span }
+    }
+    else {
+      out.push({ ...s })
+    }
+  }
+  // One verse from end to end says nothing: the song was too even to tell apart.
+  return out.length > 1 ? out : null
+}
+
+/** The section at `t`; undefined past the ends. */
+export function sectionAt(sections: readonly MusicSection[], t: number): MusicSection | undefined {
+  return sections.find(s => t >= s.start - 1e-6 && t < s.end - 1e-6)
+}
+
 export function songFacts(a: MusicAnalysis): SongFacts {
+  const clarity = a.confidence >= 0.5 ? 'clear' : a.confidence >= 0.25 ? 'fairly clear' : 'unclear'
+  const sections = sectionsOf(a)
+  if (sections) {
+    // A drop: where a drop section starts (not one the song opens with: nothing came before it).
+    return {
+      bpm: a.bpm,
+      duration: a.duration,
+      clarity,
+      breakdowns: sections.filter(s => s.kind === 'breakdown').map(s => ({ start: s.start, end: s.end })),
+      drops: sections.filter(s => s.kind === 'drop' && s.start > 1).map(s => s.start),
+      builds: sections.filter(s => s.kind === 'build').map(s => ({ start: s.start, end: s.end })),
+      sections,
+    }
+  }
   const x = beatIntensity(a)
   const spans: { start: number, end: number }[] = a.gaps.filter(g => g.end - g.start >= 2).map(g => ({ ...g }))
   // Long quiet stretches with a beat are breakdowns too.
@@ -61,9 +106,11 @@ export function songFacts(a: MusicAnalysis): SongFacts {
   return {
     bpm: a.bpm,
     duration: a.duration,
-    clarity: a.confidence >= 0.5 ? 'clear' : a.confidence >= 0.25 ? 'fairly clear' : 'unclear',
+    clarity,
     breakdowns,
     drops,
+    builds: [],
+    sections: null,
   }
 }
 

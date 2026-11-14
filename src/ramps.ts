@@ -131,7 +131,7 @@ export function speedRamp(
  * should lean to the fast side: half the nudge, or all of it when strong.
  */
 export function buildUps(
-  facts: { drops: readonly number[], breakdowns: readonly { start: number, end: number }[] },
+  facts: { drops: readonly number[], breakdowns: readonly { start: number, end: number }[], builds?: readonly { start: number, end: number }[] },
   beatAt: (t: number) => number,
   mode: RampMode,
   nudge: number,
@@ -144,7 +144,9 @@ export function buildUps(
     const p = beatAt(d)
     const end = d - (mode === 'strong' ? 2 : 1) * p
     const bd = facts.breakdowns.find(b => Math.abs(b.end - d) < 4 * p + 0.5)
-    const start = Math.max(prev, bd ? Math.max(bd.start, end - 16 * p) : end - 16 * p)
+    // A build playhound named, ending on this drop: all of it (up to eight bars).
+    const build = facts.builds?.find(b => Math.abs(b.end - d) < p)
+    const start = Math.max(prev, build ? Math.max(build.start, end - 32 * p) : bd ? Math.max(bd.start, end - 16 * p) : end - 16 * p)
     if (end - start > p)
       out.push({ start, end, lean: 1 + (mode === 'strong' ? 1 : 0.5) * nudge })
     prev = d

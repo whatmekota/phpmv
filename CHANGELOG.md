@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+Uses what playhound 2.2.4 (plugin API 5) knows, where it's there; on 2.2.3 everything works as in 0.5.1. phpmv looks for each piece rather than asking for the newer playhound.
+
+- **The song's sections.** playhound now names a song's intro, builds, drops, breakdowns and outro, and phpmv goes by them instead of guessing drops from loudness: a cut lands where each drop starts; a drop cuts short (and gets its flash cuts in Every kick) whatever its loudness, a breakdown long, and a build shortens as it goes, to the drop's length over its last quarter. The clips follow: the hardest through a drop (hardest of all as it lands), calm ones in a breakdown, rising through a build. Speed ramps lean through the whole build. The timeline shades the builds; drops and breakdowns are the sections'. *Follow the song's sections* (Advanced → How long a cut lasts), on by default; off, the cut lengths go by loudness alone. A song too even to have sections, a PMV cut on its script, or an older playhound: as before.
+- **Bar lines it isn't sure of.** Where playhound says the downbeat isn't clear, phpmv no longer trusts the guessed bar lines there: bars are counted in fours from where that stretch, or the song's section, starts, and the timeline calls those cuts beats, not bar lines.
+- **Cuts on the music script's own strokes.** In Make (device on the music), the stroke bottoms that cuts and flash cuts land on are the ones playhound made the script from, not read back off the script.
+- **A big pool loads faster.** playhound keeps every video's strokes after the first time, so phpmv no longer reads and parses a script per clip to plan: only the clips actually picked have their scripts read, and only when your device follows the clips.
+- Half and double beat detection carry the sections and bar confidence over to the new grid.
+
 ## 0.5.1
 
 - **Split screen: every panel on the beat.** Each panel's clip was fitted to the strokes, but arrived late by however long its decoder took to get going (a different time for every file) and was pulled back far too gently (at most 5%, at half the drift), so a panel could sit a tenth of a stroke or more off for its whole cut, each by its own amount. A clip is now pulled onto its cut while still hidden (up to ±50% speed, with a longer lead-in, 0.7 s) and held there once shown (up to ±12%, closing in about a third of a second). Measured on real video: a clip's median distance from where its cut wants it went from 37 ms to 8 ms, and from 52 ms to 13 ms over the first 0.3 s of a cut; the same for one clip and for three side by side.

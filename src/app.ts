@@ -25,7 +25,8 @@ import { PRESETS } from './rules'
 import { newSeed, rng } from './rng'
 import { analysisFromScript, beatStrokes, chooseBeats } from './scriptBeats'
 import { funscript, stitch } from './stitch'
-import { cleanActions, median, profileClip, strokesOf } from './strokes'
+import type { Stroke } from './strokes'
+import { cleanActions, median, profileClip, profileFromStrokes, strokesOf } from './strokes'
 import { targetsFor } from './targets'
 
 /**
@@ -155,6 +156,8 @@ export function createApp(ctx: PluginContext) {
   }
   let musicKey = ''
   let musicActions: Action[] | null = null
+  /** The strokes that script is made of, when playhound hands them over (music.plan, API 5); else read off the script. */
+  let musicStrokes: Stroke[] | null = null
   /** The cuts' places as shown, and the planner's slots (the cuts outside flash parts, and the decks' runs in them). */
   let display: Slot[] = []
   let slots: Slot[] = []
@@ -326,7 +329,25 @@ export function createApp(ctx: PluginContext) {
     const key = `${a.bpm}|${a.beats.length}|${r.rate}`
     if (!musicActions || musicKey !== key) {
       // A band around the chosen rate, so it strokes at that subdivision.
-      musicActions = cleanActions(ctx.music.script(a, strokeBand(r.rate)))
+      musicStrokes = null
+      let actions: { at: number, pos: number }[] | null = null
+      // playhound 2.2.4 on: the script with its strokes, so cuts land on the very bottoms it was made from.
+      if (typeof ctx.music.plan === 'function') {
+        try {
+          const p = ctx.music.plan(a, strokeBand(r.rate))
+          if (Array.isArray(p?.actions) && Array.isArray(p?.strokes)) {
+            actions = p.actions
+            musicStrokes = p.strokes
+              .filter(s => Number.isFinite(s.at) && Number.isFinite(s.end) && s.end > s.at)
+              .map(s => ({ start: s.at / 1000, end: s.end / 1000, amp: Math.round(Math.max(0, Math.min(1, s.depth)) * 100), pos: 0 }))
+          }
+        }
+        catch (err) {
+          ctx.log('music.plan failed, reading the strokes off the script instead:', err)
+          musicStrokes = null
+        }
+      }
+      musicActions = cleanActions(actions ?? ctx.music.script(a, strokeBand(r.rate)))
       musicKey = key
     }
     return musicActions
@@ -369,11 +390,25 @@ export function createApp(ctx: PluginContext) {
     }
     const todo = list.filter(v => !profiles.has(v.id))
     if (todo.length) {
-      setBusy('Reading the clips’ scripts…', 0)
-      await eachLimit(todo, 6, async (v) => {
+      // playhound 2.2.4 on keeps every video's strokes (library.strokes): no script to read and parse per
+      // clip. The scripts themselves are read later, only for the clips picked (the device following them).
+      const strokesOfVideo = typeof ctx.library.strokes === 'function' ? ctx.library.strokes : null
+      const what = strokesOfVideo ? 'Reading the clips’ strokes…' : 'Reading the clips’ scripts…'
+      setBusy(what, 0)
+      await eachLimit(todo, strokesOfVideo ? 8 : 6, async (v) => {
+        if (strokesOfVideo) {
+          try {
+            const p = await strokesOfVideo(v.id)
+            if (p && Array.isArray(p.strokes)) {
+              profiles.set(v.id, profileFromStrokes(v.id, p, v.durationS))
+              return
+            }
+          }
+          catch {}
+        }
         const actions = strokeAxis(await ctx.library.scripts(v.id))
         profiles.set(v.id, actions ? profileClip(v.id, actions, v.durationS) : null)
-      }, done => setBusy('Reading the clips’ scripts…', done / todo.length))
+      }, done => setBusy(what, done / todo.length))
     }
     // The clips' shapes, for split screen: read the sizes not known yet (a few hundred at most).
     if (s.rules.split !== 'off') {
@@ -488,7 +523,7 @@ export function createApp(ctx: PluginContext) {
     const r = s.rules
     // The device's strokes are the targets: the music's script as made, or
     // the PMV's read as beats (short flicks skipped, off-beats folded).
-    const refStrokes = !ref ? null : s.mode === 'revideo' ? beatStrokes(ref, s.skip) : strokesOf(ref, { minAmp: 6 })
+    const refStrokes = !ref ? null : s.mode === 'revideo' ? beatStrokes(ref, s.skip) : musicStrokes?.length ? musicStrokes : strokesOf(ref, { minAmp: 6 })
     clips = await loadPool(seed)
     if (!clips.length)
       throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
