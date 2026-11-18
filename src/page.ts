@@ -646,7 +646,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         check(r.sections, 'Follow the song’s sections', v => setRules({ sections: v }), 'Short cuts through a drop, long through a breakdown, shortening through a build'),
         h('p', { class: 'phpmv-hint' }, app.state().analysis && songFacts(app.state().analysis!).sections
           ? 'playhound named this song’s drops, builds and breakdowns: a drop cuts short whatever its loudness, a breakdown long, and a build shortens as it goes.'
-          : 'From playhound 2.2.4 a song’s drops, builds and breakdowns are named, and the cuts go by them. Without that (an older playhound, a PMV cut on its script, a song too even to tell) phpmv goes by loudness and finds the drops itself.')),
+          : 'playhound names a song’s drops, builds and breakdowns, and the cuts go by them. Without them (a PMV cut on its script, a song too even to tell) phpmv goes by loudness and finds the drops itself.')),
       group('Where a cut lands', 'On the music’s bar lines or beats, on its drops, and on your device’s strokes.',
         field('Cuts start on', segmented(r.snap, [{ value: 'bar', label: 'Bar lines', title: 'Keeps to the phrase: a 2-bar cut starts on an even bar' }, { value: 'beat', label: 'Any beat', title: 'Cut lengths counted in beats from wherever the last cut ended' }], v => setRules({ snap: v }), 'Cuts start on')),
         check(r.onStrokes, 'Land on the stroke', v => setRules({ onStrokes: v }), 'A cut moves onto the nearest stroke bottom of your device’s script when one is within half a beat'),

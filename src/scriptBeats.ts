@@ -182,6 +182,9 @@ export function analysisFromScript(raw: readonly Action[], durationS: number, sk
     barPos,
     confidence,
     gaps,
+    // A script says nothing of how sure its bar lines are, nor of a song's sections: none, as for a song too even to tell.
+    barConfidence: [],
+    sections: [],
   }
 }
 

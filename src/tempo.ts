@@ -41,7 +41,7 @@ export function scaleTempo(a: MusicAnalysis, factor: TempoFactor): MusicAnalysis
   return withShape(a, regrid(a, factor))
 }
 
-/** The song's shape (API 5) on a new beat grid: bar confidence from the nearest old beat, each section's first beat found again. */
+/** The song's shape (API 5) on a new beat grid: bar confidence from the nearest old beat (none when the old grid had none), each section's first beat found again. */
 function withShape(old: MusicAnalysis, a: MusicAnalysis): MusicAnalysis {
   const out = { ...a }
   if (old.barConfidence?.length === old.beats.length) {
@@ -53,7 +53,7 @@ function withShape(old: MusicAnalysis, a: MusicAnalysis): MusicAnalysis {
     })
   }
   else {
-    delete out.barConfidence
+    out.barConfidence = []
   }
   if (old.sections)
     out.sections = old.sections.map(s => ({ ...s, beat: a.beats.findIndex(t => t >= s.start - 0.04 && t < s.end - 0.04) }))

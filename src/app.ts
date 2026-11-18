@@ -1,3 +1,4 @@
+import type { Feats } from './achievements'
 import type { Slot } from './cuts'
 import type { Player } from './player'
 import type { Cut } from './planner'
@@ -8,6 +9,7 @@ import type { Prefs } from './taste'
 import type { Caption } from './captions'
 import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
 import type { Cue } from './fx'
+import { createPlayWatch, createTrophies, emptyFeats, FULL_PLAY, madeKey, readFeats } from './achievements'
 import { downbeats, laneRunSlots, panelsFor, placeCuts, refineCuts, splitSlots } from './cuts'
 import { songFacts } from './facts'
 import { buildUps, clipRamp, speedRamp } from './ramps'
@@ -192,6 +194,17 @@ export function createApp(ctx: PluginContext) {
   /** The caption whose text is being typed: one undo step for all of it. */
   let typingCaption: string | null = null
 
+  // ─── Achievements ────────────────────────────────────────────────────────
+  const trophies = createTrophies(ctx.achievements, (...a) => ctx.log(...a))
+  let feats: Feats = emptyFeats()
+  /** How much of what plays was heard with the device following, for "All the way". */
+  const watch = createPlayWatch()
+  function note(change: (f: Feats) => void) {
+    change(feats)
+    trophies.sync(feats)
+    void ctx.storage.set('feats', feats).catch(() => {})
+  }
+
   // ─── Saved bits ──────────────────────────────────────────────────────────
   const ready = (async () => {
     st.settings = readSettings(await ctx.storage.get('settings'))
@@ -206,6 +219,13 @@ export function createApp(ctx: PluginContext) {
     const bad = await ctx.storage.get<string[]>('unplayable')
     if (Array.isArray(bad))
       bad.forEach(id => typeof id === 'string' && unplayable.add(id))
+    try {
+      feats = readFeats(await ctx.storage.get('feats'), parseProjects(await ctx.storage.get('projects')))
+      trophies.sync(feats)
+    }
+    catch (err) {
+      ctx.log('could not read the achievement counts:', err)
+    }
     changed()
   })()
 
@@ -243,7 +263,14 @@ export function createApp(ctx: PluginContext) {
       changed()
     }
   }).catch(() => {})
-  player.onEnded(() => sendUpdate())
+  player.onEnded(() => {
+    sendUpdate()
+    // Most of it heard, the device following all the while: played to the end.
+    const d = player.state().duration
+    if (ext?.active && d > 0 && watch.heard() >= d * FULL_PLAY)
+      note(f => void f.fullPlays++)
+    watch.reset()
+  })
 
   // ─── Library ─────────────────────────────────────────────────────────────
   async function videos(): Promise<LibraryVideo[]> {
@@ -677,11 +704,15 @@ export function createApp(ctx: PluginContext) {
         await loadPlayer()
       if (!shots.length)
         ctx.ui.toast('No clip fits these cuts.', { tone: 'error' })
+      const made = shots.length ? madeKey(st, st.settings.mode) : null
+      if (made && !feats.made.includes(made))
+        note(f => void f.made.push(made))
     })
   }
 
   /** Point the player at the song (Make) or the PMV's sound (Re-video). */
   async function loadPlayer() {
+    watch.reset()
     let src: string | null = null
     let duration = st.analysis?.duration ?? 0
     if (st.settings.mode === 'make') {
@@ -741,6 +772,7 @@ export function createApp(ctx: PluginContext) {
       return
     const p = player.state()
     ext.update({ time: p.time, playing: p.playing, rate: p.rate, duration: p.duration || undefined })
+    watch.tick(p.time, p.playing)
   }
 
   function onCommand(cmd: ExternalCommand) {
@@ -1081,6 +1113,7 @@ export function createApp(ctx: PluginContext) {
         captions: st.captions,
       }
       await ctx.storage.set('projects', upsert(list, p))
+      note(f => void f.saved++)
       st.project = { id: p.id, name: p.name }
       savedSig = projectSignature(st.settings, st.seed, st.shots, st.captions)
       ctx.ui.toast(`Saved “${p.name}”`, { tone: 'success' })

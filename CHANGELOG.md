@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+For playhound 2.2.8 and newer (plugin API 7).
+
+- **Achievements**, 6 of them, in Stats → Achievements: your first PMV, 10 and 25 PMVs each to a different song (a Re-video counts its PMV), a Re-video, a PMV played to the end with your device following (most of it heard, seeks don't count), and a saved project. Projects saved before this version count as made and saved.
+- What playhound 2.2.4 added (a song's sections, cuts on the music script's own strokes, a big pool loading faster) is now always there, so the Advanced hint about sections no longer mentions an older playhound.
+- The plugin contract (`src/types.ts`) is playhound's API 7 copy. A song's bar confidence and sections are always there in it: beats read off a script carry none, as for a song too even to tell.
+
 ## 0.6.1
 
 - **The effects say what each control is.** Under Advanced: effects, every effect had a slider and a number box with nothing on them: the slider is its strength, the box how long it lasts in ms, and moving one never changed the other, which read as broken. Each effect is now its name with **Strength** (the slider, its percentage shown as you drag) and **Length** (the box, ms) under it, dimmed while the effect is off; they sit side by side or one under the other as the panel allows. **Chance** (On which cuts: By chance) shows its percentage too.

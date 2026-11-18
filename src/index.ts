@@ -18,8 +18,9 @@ import { CSS } from './style'
  * safety settings: the music's script, the PMV's own, or the clips' own
  * stitched together.
  *
- * Plugin API 4: library.open / scripts, music.analyse / script, files.save.
- * The planning is pure and tested (src/cuts, fit, planner, scriptBeats,
+ * Plugin API 7 (playhound 2.2.8): library.open / scripts / strokes,
+ * music.analyse / script / plan, files.save, and achievements of its own
+ * (src/achievements). The planning is pure and tested (src/cuts, fit, planner, scriptBeats,
  * stitch); this file only wires it to playhound.
  */
 

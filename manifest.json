@@ -1,12 +1,12 @@
 {
   "id": "phpmv",
   "name": "PMV maker",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "PMVs from your own scripted library: clips cut on the song's beats, each one stroking at its tempo, with your device following.",
   "icon": "icon.svg",
   "author": "whatmekota",
   "main": "dist/index.js",
-  "api": 4,
+  "api": 7,
   "permissions": [
     "library",
     "external",
@@ -24,5 +24,5 @@
     "cock hero",
     "remix"
   ],
-  "minPlayhound": "2.2.3"
+  "minPlayhound": "2.2.8"
 }

@@ -29,6 +29,8 @@ export function analysis(duration: number, bpm: number, energyAt: (t: number) =>
     barPos: beats.map((_, i) => i % 4),
     confidence: 0.8,
     gaps: [],
+    barConfidence: [],
+    sections: [],
     ...opts,
   }
 }

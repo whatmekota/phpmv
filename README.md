@@ -8,10 +8,10 @@ What other auto-PMV tools can't know, phpmv reads from your scripts: where the a
 
 ## Install
 
-- **From the store**: **Settings → Plugins → Discover → PMV maker** (playhound 2.2.4 and newer). On 2.2.3, click **Add from GitHub** there first and paste `whatmekota/phpmv`.
+- **From the store**: **Settings → Plugins → Discover → PMV maker**.
 - **By hand**: download `phpmv-<version>.zip` from [Releases](https://github.com/whatmekota/phpmv/releases) and drop it on **Settings → Plugins**.
 
-Needs playhound **2.2.3** or newer. On **2.2.4** it also uses the song's sections as playhound names them (intro, build, drop, breakdown), lands cuts on the music script's own strokes, and loads a big pool much faster.
+Needs playhound **2.2.8** or newer (plugin API 7).
 
 It asks for four permissions:
 
@@ -50,6 +50,7 @@ Have a scripted PMV whose music and script you love, but you've seen the video a
 - **Portrait clips** can be shown 2 or 3 side by side (**Advanced: cut rules → Split screen**).
 - **Everything is tweakable** under the **Advanced** sections: cut lengths, where cuts land, flash cuts, which clips come back, speed ramps, effects. Changing any makes the preset Custom.
 - It plays inside playhound only: nothing is rendered to a video file.
+- **Achievements** of its own, in playhound's **Stats → Achievements**: your first PMV, 10 and 25 PMVs each to a different song, a Re-video, a PMV played to the end with your device following, and a saved project. Projects saved before 0.7.0 count.
 
 ## All of it, in detail
 
@@ -94,11 +95,11 @@ Double-click the picture (or the button) for full screen, controls included. **E
 
 **Where the cuts go.** On the song's downbeats. How long a cut lasts follows how hard the music goes there (its loudness within the track's own range, and its punch), looking a bar ahead: loud parts get 1-bar cuts, calm ones 2 or 4. A cut keeps to the phrase (a 2-bar cut starts on an even bar, a 4-bar one on a multiple of four, counted from where the music last started), and a stretch with no rhythm is one held shot. No cut is shorter than 0.35 s or longer than 9 s.
 
-On playhound 2.2.4 the song's sections say more than loudness does: a drop cuts at the intense length whatever its loudness, a breakdown at the calm one, and a build shortens as it goes (calm, in between, then the drop's length over its last quarter); the drops are where the drop sections start. Where playhound isn't sure of the bar lines, bars are counted in fours from where that stretch or section starts. **Follow the song's sections** turns the first part off.
+The song's sections, as playhound names them, say more than loudness does: a drop cuts at the intense length whatever its loudness, a breakdown at the calm one, and a build shortens as it goes (calm, in between, then the drop's length over its last quarter); the drops are where the drop sections start. Where playhound isn't sure of the bar lines, bars are counted in fours from where that stretch or section starts. **Follow the song's sections** turns the first part off.
 
 Then the cuts are put right by what else is known. A cut lands right on every drop (where the beat comes back in after a breakdown): the nearest one moves there, or the cut it falls in is split. And every cut moves onto your device's nearest stroke bottom when one is within half a beat (the music's script in Make, the PMV's in Re-video), so the picture changes as the stroke lands; a cut with no bottom that near stays on its bar line. Flash cuts follow the stroke bottoms the same way, never faster than the beats would have them.
 
-**Which clip.** Every cut has targets, the times its clip's strokes should bottom out: the device's strokes (the music's script, or the PMV's), or the beats when the device follows the clips. One clip stroke per target is best; half or double time is second best, double only when it wouldn't be a blur. For every steady stretch of every clip (its strokes back to back at about one tempo, from its own script, or from the strokes playhound 2.2.4 keeps for every video), phpmv works out the speed that stretches its strokes onto the targets, holds it to the nudge range, starts the clip so a stroke bottoms out on the first target, and scores how far its strokes land from the rest. Deeper strokes suit louder music. The best few dozen stretches get a close look: within each, the cut starts where the clip's next strokes run nearest the wanted tempo (a clip drifts, and the stretch that needs the least nudge is the one to show). The best fit wins. Strokes that would land plainly off the beat (a fifth of a period or more) cost a lot extra, so nothing below brings such a clip in while one on the beat is to be had.
+**Which clip.** Every cut has targets, the times its clip's strokes should bottom out: the device's strokes (the music's script, or the PMV's), or the beats when the device follows the clips. One clip stroke per target is best; half or double time is second best, double only when it wouldn't be a blur. For every steady stretch of every clip (its strokes back to back at about one tempo, from its own script, or from the strokes playhound keeps for every video), phpmv works out the speed that stretches its strokes onto the targets, holds it to the nudge range, starts the clip so a stroke bottoms out on the first target, and scores how far its strokes land from the rest. Deeper strokes suit louder music. The best few dozen stretches get a close look: within each, the cut starts where the clip's next strokes run nearest the wanted tempo (a clip drifts, and the stretch that needs the least nudge is the one to show). The best fit wins. Strokes that would land plainly off the beat (a fifth of a period or more) cost a lot extra, so nothing below brings such a clip in while one on the beat is to be had.
 
 **Choppy scripts.** A PMV's script that strokes big on the kick with a small flick between reads as one beat per big stroke (a bottom clearly shallower than both neighbours is an off-beat). The bar count restarts only after a pause, or a short one where the tempo clearly changes.
 
