@@ -1,7 +1,7 @@
 {
   "id": "phpmv",
   "name": "PMV maker",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "PMVs from your own scripted library: clips cut on the song's beats, each one stroking at its tempo, with your device following.",
   "icon": "icon.svg",
   "author": "whatmekota",
@@ -13,7 +13,7 @@
     "playback",
     "stage"
   ],
-  "longDescription": "Make PMVs from the videos you already have scripts for.\n\n- **Make**: pick a song and a pool of clips (by tags, playlist, folder, stars, shape). Cuts land on the song's bar lines, shorter where it's louder and on the drop; each cut gets a piece of a clip whose own script strokes at the song's tempo, its speed nudged a little so the strokes land on the beat.\n- **Re-video**: keep a PMV's music and script, replace its picture with your clips, matched to the script's speed at every moment.\n- Your device plays the music's script, the PMV's own, or the clips' own stitched together, through playhound with all your safety settings.\n- Lock the cuts you like, reshuffle the rest, swap a single clip; save projects to play again, and save the script.\n- **Export video**: an MP4 with its funscript beside it, to play like any scripted video, overlays and all. **Clip sound** mixes the clip on screen's own sound under the music.\n\n**Works best with steady scripts**: clips that stroke at one tempo for a while (PMV and Cock Hero-style scripts, rhythmic scenes). Chaotic or jittery scripts give it little to line up with the beat, so those clips are used rarely or land off it. Build your pool from steady ones.\n\nNew to it? The [guide](https://github.com/whatmekota/phpmv#your-first-pmv-in-a-minute) makes your first PMV in a minute. Plays inside playhound, and exports to a video file.",
+  "longDescription": "Make PMVs from the videos you already have scripts for.\n\n- **Make**: pick a song and a pool of clips (by tags, playlist, folder, stars, shape). Cuts land on the song's bar lines, shorter where it's louder and on the drop; each cut gets a piece of a clip whose own script strokes at the song's tempo, its speed nudged a little so the strokes land on the beat.\n- **Re-video**: keep a PMV's music and script, replace its picture with your clips, matched to the script's speed at every moment.\n- Your device plays the music's script, the PMV's own, or the clips' own stitched together, through playhound with all your safety settings.\n- Lock the cuts you like, reshuffle the rest, swap a single clip; save projects to play again, and save the script.\n- **Export video**: an MP4 with its funscript beside it, to play like any scripted video, overlays and all; smooth at 1080p 60 fps.\n- **Clip sound** mixes the clip on screen's own sound under the music; pick a cut and press **M** to mute a clip with music of its own, or give it a volume of its own.\n- **Variation and depth** for your device on the music, as in playhound's own music motion: fills of two quick strokes, shorter strokes, how deep.\n\n**Works best with steady scripts**: clips that stroke at one tempo for a while (PMV and Cock Hero-style scripts, rhythmic scenes). Chaotic or jittery scripts give it little to line up with the beat, so those clips are used rarely or land off it. Build your pool from steady ones.\n\nNew to it? The [guide](https://github.com/whatmekota/phpmv#your-first-pmv-in-a-minute) makes your first PMV in a minute. Plays inside playhound, and exports to a video file.",
   "category": "tools",
   "keywords": [
     "pmv",

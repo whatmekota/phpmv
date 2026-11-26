@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+For playhound 2.2.8 and newer (plugin API 7). Exporting needs playhound's desktop app or a browser that records video.
 
 - **Smoother exported videos.** A 1080p 60 fps export stuttered now and then: frames came unevenly spaced on a screen faster than 60 Hz, with holes where the page stalled as a clip opened, a clip shown a frame twice and then skipping one several times a second, and the new clip frozen for a few frames at nearly every cut. Where the app can (playhound's desktop app), the video and sound are now encoded with WebCodecs into an MP4 of phpmv's own: every frame stamped with its moment of the song, evenly spaced whatever the screen, each drawn at that moment, and every clip kept decoding while it waits out of sight. Measured on 70 s at 1080p60: no holes (97 before), runs of held frames at cuts 7 (106 before), a flash within a frame of its beat (83 ms late before), and the song at the very start of the file, so the funscript goes beside it as it is. Elsewhere it records as before, with the frozen clips at cuts fixed too. A clip with its sound in the mix plays at its fitted speed without keeping its pitch, so it may sound a touch higher or lower.
 - **A new look.** The page is drawn the way playhound's own views are: raised cards, a segmented control with the picked option raised in it, switches instead of tick boxes, thin sliders filled to their value, ghost icon buttons that light up when on. Under the picture is a dock like playhound's player: a thin seek line, the time either side of a round play button with the cut before and after, and the mix on the right (the music, and the clips' own sound). The picked cut's bar shows its facts as chips (cut, time, length, on the beat, strokes a minute, speed) and its controls in groups: lock, another clip, play from here; more like this, never this bit; its clip's sound; caption and source.
