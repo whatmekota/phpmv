@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Export video.** A PMV becomes a video file to keep: **Export video…** (under Save project and Save funscript) records it in real time at 720p or 1080p, 30 or 60 fps, as MP4 (H.264 and AAC; WebM where MP4 can't be recorded). It has the cuts, split screens, speed ramps, every transition and the captions, drawn as the page plays them, with the song and the clip sound. Save the video and then its funscript under the same name: the funscript is moved by the moment the video starts before the song, measured as it records, so the pair plays as a scripted PMV in playhound or any other player, and playhound's overlays work on it. The card shows the size it will be, the progress, and, when done, any clip that came in late or had to be left out. Measured in the desktop app: every frame in, the song where the script expects it to within a few ms, the picture within a frame of the beat.
+- **Clip sound.** Under Style: the clip on screen plays its own sound under the music, at this volume, off by default. Only the clip you see is heard (the decks waiting out of sight, parked before their cut or fading out stay silent; a split screen's panels share it), under the volume and mute beside the position. Saved with the project and mixed into an exported video.
+
 ## 0.7.0
 
 For playhound 2.2.8 and newer (plugin API 7).

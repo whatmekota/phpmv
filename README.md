@@ -35,6 +35,7 @@ Then make it yours:
 - Try another **Pace**: Calm, Frantic, or **Every kick in the drops** for hard music.
 - **Transitions** add a flash, zoom punch, shake and more as a cut lands.
 - **Save project** to play it again later; **Save funscript** to keep the device script.
+- **Export video** records it to a video file with its funscript beside it, so it plays like any scripted video, in playhound or any other player.
 
 **Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV.
 
@@ -49,7 +50,8 @@ Have a scripted PMV whose music and script you love, but you've seen the video a
 - **Your device can follow the clips instead.** Under Style, **Your device follows → The clips** stitches the clips' own scripts together, so the device does what the picture does. This is where steady scripts matter most.
 - **Portrait clips** can be shown 2 or 3 side by side (**Advanced: cut rules → Split screen**).
 - **Everything is tweakable** under the **Advanced** sections: cut lengths, where cuts land, flash cuts, which clips come back, speed ramps, effects. Changing any makes the preset Custom.
-- It plays inside playhound only: nothing is rendered to a video file.
+- **Hear the clips too.** **Clip sound** (under Style) plays the clip on screen's own sound (moans and all) under the music. It's off by default.
+- **A video file to keep.** **Export video** turns the PMV into an ordinary MP4 with its funscript, so playhound's overlays (the hypno overlay, the beat bar and the rest) work on it, and any other player plays it too. See [Export a video](#export-a-video).
 - **Achievements** of its own, in playhound's **Stats → Achievements**: your first PMV, 10 and 25 PMVs each to a different song, a Re-video, a PMV played to the end with your device following, and a saved project. Projects saved before 0.7.0 count.
 
 ## All of it, in detail
@@ -60,7 +62,7 @@ Three steps down the side, then **Make PMV** at the foot (it says what's missing
 
 1. **Song**: an audio file, or a video to take the sound from. playhound finds its beats (a few seconds a minute of music, kept after); the step shows its length, tempo, breakdowns and drops, with an energy strip. **Strokes per beat** (½ · 1 · 2) sets how fast your device strokes to it, one a beat by default, within your speed ceiling; **Beat detection** (half, as found, double) is for a song whose beats were heard an octave off.
 2. **Clips**: which scripted videos may appear. Tags as chips (any or all), a playlist, a folder, starred only, landscape or portrait. It shows how many match, a few of them, and warns when that's few for the song.
-3. **Style**: the pace, what your device follows, the transitions.
+3. **Style**: the pace, what your device follows, the transitions, and **Clip sound**.
 
 Then **Play**. Your device plays playhound's own script for the music (or the clips' own scripts, see below). Volume and mute are beside the position, and stay as you left them.
 
@@ -81,6 +83,7 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 - **Skip strokes shorter than** (Re-video): a stroke travelling less than this share of the range isn't a beat.
 - **Your device**: the music's script (Make) or the PMV's own (Re-video); or **Follows the clips**, the clips' own scripts stitched together, so the device does what the picture does.
 - **Fill the frame** crops the clips to the picture; off, they show whole.
+- **Clip sound** (Style): the clip on screen plays its own sound under the music, at this volume (off by default). Only the clip you see is heard: the ones waiting out of sight, parked before their cut or fading out are silent, and a split screen's panels share the level. It follows the volume and mute beside the position, is saved with the project, and goes into an exported video.
 
 - **Captions**: double-click the caption row of the timeline to add one on the nearest beat, or **+ Caption**, **Captions on every drop**, or Caption on a cut. Pick a caption to change its words, look, place, length and entrance; one left without words goes. Delete it with its button, the Delete key or a right-click; **Remove all captions** clears them. **Ctrl+Z** undoes caption and cut changes.
 - **More like this** (U) and **Never this bit** (D) on a cut teach phpmv your taste for later plans: liked videos and pieces come up more, banned pieces never again. They're kept across projects (by the video's fingerprint, so renaming doesn't lose them) and listed under Advanced.
@@ -90,6 +93,24 @@ Under **Advanced: cut rules** there's also how much a clip's own intensity shoul
 **Projects** (in the header) keep a PMV with what made it, to play again (a Make project asks for its song file again): save, save as new, open, rename, delete; a dot marks unsaved changes. **Save project** and **Save funscript** (the device script) are under Make PMV once there's a PMV.
 
 Double-click the picture (or the button) for full screen, controls included. **Esc** is playhound's panic, as everywhere: it stops the device and pauses the PMV, and leaves full screen.
+
+### Export a video
+
+**Export video…** (under Save project and Save funscript) records the PMV to a video file, so it becomes an ordinary library video: playhound's overlays work on it, and any player that takes a funscript plays it.
+
+1. Pick the size (**720p** or **1080p**) and the frame rate (**30** or **60 fps**). The card shows the format and about how big the file gets (1080p at 30 fps is about 60 MB a minute; 60 fps half as much again).
+2. **Start export**. phpmv plays the PMV once, off the page, and records it **in real time**: a 4-minute PMV takes 4 minutes. You can hide the card or leave the page meanwhile (the button shows how far it is), but keep playhound open. **Cancel export** stops it; nothing is kept. Your device stays still, and the PMV doesn't play on the page until the export is done.
+3. When it's ready, **Save video**, then **Save funscript**, under the same name in the same folder. playhound (or any other player) then plays the two together as a scripted PMV.
+
+Save the funscript from the export card, not from under Make PMV: the video starts a fraction of a second before the song (the recorder has to be running first), and the export's funscript is moved by exactly that, measured as it records, so the two line up.
+
+**What's in it**: the cuts as the page shows them (flash cuts, split screens, speed ramps, Fill the frame), every transition (flash, zoom punch, shake, RGB split, whip blur, quick crossfade, strobe, with Reduce flashing as set), the captions with their look and entrance, the song (or the PMV's own sound in Re-video) and the clip sound at its setting. The funscript beside it is the script your device plays: the music's, the PMV's, or the clips' stitched together.
+
+**What's left out**: none of the effects; they are all drawn as the page plays them. Captions use playhound's font. The RGB split's red and cyan edges show only where the picture doesn't fill the frame. A clip that streams from a site that won't let it be recorded is left out (the shot before stays on, and the card names it), as is one that won't play at all. Only the stroke script (L0) is saved beside the video, as with Save funscript.
+
+**The format**: MP4 (H.264 video, AAC sound) where playhound can record it, as the desktop app does (checked in playhound 2.3.0). Elsewhere (an older browser) it falls back to WebM (VP9 or VP8, Opus), which plays in playhound and most players, though some can't seek in it.
+
+**If the computer can't keep up**, a clip may come in late at a cut and the shot before stays on a moment longer; the card says how much of that there was. 720p, or 30 fps, gives it more time.
 
 ## How it decides
 
@@ -115,7 +136,8 @@ Then the cuts are put right by what else is known. A cut lands right on every dr
 
 ## Limits
 
-- Plays inside playhound only: nothing is rendered to a video file.
+- An export records in real time, as long as the PMV, with playhound open. On Android the video goes out through the share sheet, which may not take a long one: 720p at 30 fps keeps the file smallest.
+- An export draws what the page plays: a clip streamed from a site that won't let it be recorded is left out of it.
 - Clips that stream as HLS (from some library sources) are skipped, as are clips that won't play; a clip that can't be decoded is left out of later plans (**Try them again**, in the Clips step, forgets which), one that only failed to load is tried again next time.
 - Picking a clip's piece needs its stroke script (L0); other axes aren't used for choosing. "Follows the clips" stitches the stroke axis only.
 - A pool over 400 clips is sampled (differently for each seed).
@@ -134,12 +156,12 @@ In playhound, **Settings → Plugins → Load from folder…** and pick this fol
 Tests and checks:
 
 ```sh
-npm test             # the planning: strokes, cut placement, fitting, variety, script beats, stitching
+npm test             # the planning (strokes, cut placement, fitting, variety, script beats, stitching), the export's drawing, the clip sound
 npm run typecheck
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, onto the drops and the strokes, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, the plan at a glance, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/tempo.ts` (strokes per beat, half or double beats, sections carried over), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/player.ts` is the stacked player, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
+The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, onto the drops and the strokes, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, the plan at a glance, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/tempo.ts` (strokes per beat, half or double beats, sections carried over), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/render.ts` (the export's format, what's on screen at a moment, framing, transitions and captions as drawn) and `src/mix.ts` (which clip is heard) are pure and tested too. `src/player.ts` is the stacked player, `src/exporter.ts` records a player of its own to a video file, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
 
 ## License
 
