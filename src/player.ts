@@ -57,6 +57,12 @@ export interface PlayerDeps {
   cors?: boolean
   /** The export: the picture runs this far ahead of the song's clock, seconds (its frames reach the file later than its sound). */
   lead?: number
+  /**
+   * The export: no frame loop of its own. The exporter calls tick() as it
+   * draws each frame, with the song time the frame is at, so the decks and
+   * the cut on screen are settled at the frame's own moment.
+   */
+  manual?: boolean
 }
 
 /** What is on screen, for drawing it somewhere else (the export). */
@@ -123,6 +129,8 @@ export interface Player {
   onChange: (fn: (s: PlayerState) => void) => () => void
   onEnded: (fn: () => void) => () => void
   destroy: () => void
+  /** A player made `manual`: one step of the frame loop now, at song time `t` (the song's clock when left out). */
+  tick: (t?: number) => void
 }
 
 export function createPlayer(deps: PlayerDeps): Player {
@@ -434,11 +442,16 @@ export function createPlayer(deps: PlayerDeps): Player {
   // ─── The frame loop ──────────────────────────────────────────────────────
   function tick() {
     raf = requestAnimationFrame(tick)
+    step()
+  }
+
+  /** One frame: at song time `at`, or the song's clock (run ahead by the lead while playing). */
+  function step(at?: number) {
     // Off the page (it left the stage): nothing to show, so nothing to open.
     if (!cuts.length || !audio.src || !box.isConnected)
       return
     const playing = !audio.paused && !audio.ended
-    const t = audio.currentTime + (playing ? deps.lead ?? 0 : 0)
+    const t = at ?? audio.currentTime + (playing ? deps.lead ?? 0 : 0)
 
     const now = performance.now()
     decks.forEach((d, lane) => {
@@ -532,7 +545,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   }
 
   function startLoop() {
-    if (!raf)
+    if (!raf && !deps.manual)
       raf = requestAnimationFrame(tick)
   }
 
@@ -692,6 +705,10 @@ export function createPlayer(deps: PlayerDeps): Player {
       changeFns.clear()
       endFns.clear()
       box.remove()
+    },
+    tick(t) {
+      if (!destroyed)
+        step(t)
     },
   }
 }
