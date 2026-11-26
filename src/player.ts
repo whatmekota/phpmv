@@ -3,6 +3,7 @@ import type { Cut } from './planner'
 import type { MediaHandle } from './types'
 import type { Caption } from './captions'
 import { MAX_DECKS } from './lanes'
+import { deckGains } from './mix'
 import { rampAt } from './ramps'
 import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from './schedule'
 
@@ -25,6 +26,9 @@ import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from '.
  * sought. Every deck is held to its own cut all the time, the panels of a
  * split screen each to theirs. Only the clips the decks are on are open
  * (MediaHandles), a handful at most.
+ *
+ * The clips are silent unless Clip sound is up; then only the deck (or a
+ * split screen's decks) on screen is heard (mix.ts).
  */
 
 /**
@@ -79,8 +83,10 @@ export interface Player {
   pause: () => void
   seek: (t: number) => void
   setRate: (rate: number) => void
-  /** The sound's volume, 0-1, and mute. The clips are always muted. */
+  /** The sound's volume, 0-1, and mute. */
   setVolume: (volume: number, muted: boolean) => void
+  /** The clip on screen's own sound, 0-1 (0: the clips are silent, the default). */
+  setClipSound: (level: number) => void
   state: () => PlayerState
   /** Back to the start, paused, every clip let go. The song stays loaded. */
   stop: () => void
@@ -146,6 +152,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   let rate = 1
   let shown: Deck | null = null
   let shownCut = -1
+  let clipSound = 0
   /** The decks on screen (several for a split screen), each with the cut it shows. */
   const shownDecks = new Map<Deck, number>()
   /** The deck a crossfade is fading out, kept on its cut until it's gone. */
@@ -189,6 +196,18 @@ export function createPlayer(deps: PlayerDeps): Player {
   function index(list: readonly Cut[]) {
     byLane = Array.from({ length: MAX_DECKS }, () => [])
     list.forEach((c, i) => byLane[Math.min(MAX_DECKS - 1, c.lane ?? i % 3)].push(i))
+  }
+
+  /** Only the decks on screen are heard, at the clip sound level, and only while playing. */
+  function mixClips(playing: boolean) {
+    const g = deckGains(decks.length, [...shownDecks.keys()].map(d => decks.indexOf(d)), playing ? clipSound : 0)
+    decks.forEach((d, i) => {
+      const mute = g[i] <= 0
+      if (d.el.muted !== mute)
+        d.el.muted = mute
+      if (!mute && Math.abs(d.el.volume - g[i]) > 1e-3)
+        d.el.volume = g[i]
+    })
   }
 
   // ─── Clips ───────────────────────────────────────────────────────────────
@@ -456,6 +475,7 @@ export function createPlayer(deps: PlayerDeps): Player {
         showGroup(first, n)
     }
     drawCaptions(t, playing)
+    mixClips(playing)
 
     closeUnused()
     setNote(shownDecks.size ? '' : 'Loading the clips…')
@@ -565,6 +585,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     setVolume(v, muted) {
       audio.volume = Math.max(0, Math.min(1, v))
       audio.muted = muted
+    },
+    setClipSound(level) {
+      clipSound = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
+      mixClips(!audio.paused && !audio.ended)
     },
     state,
     stop() {

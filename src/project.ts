@@ -40,6 +40,8 @@ export interface Settings {
   spb: 0.5 | 1 | 2
   /** The beat grid as found, or at half or double (for a song heard an octave off). */
   tempo: 0.5 | 1 | 2
+  /** The clip on screen's own sound under the music, 0–1; 0 (off) by default. */
+  clipSound: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -54,6 +56,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fill: true,
   spb: 1,
   tempo: 1,
+  clipSound: 0,
 }
 
 export interface Project {
@@ -118,6 +121,7 @@ export function readSettings(x: unknown): Settings {
     fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
     spb: o.spb === 0.5 || o.spb === 2 ? o.spb : 1,
     tempo: o.tempo === 0.5 || o.tempo === 2 ? o.tempo : 1,
+    clipSound: Math.round(Math.max(0, Math.min(1, num(o.clipSound, d.clipSound))) * 100) / 100,
   }
 }
 

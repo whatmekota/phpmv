@@ -728,10 +728,18 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     if (fxPreset !== 'custom')
       lastFx = fxBase
 
+    // The clips' own sound under the music.
+    const soundWords = (n: number) => (n === 0 ? 'Off' : `${n}%`)
+    const clipVal = h('span', { class: 'phpmv-num phpmv-val' }, soundWords(Math.round(s.clipSound * 100)))
+    const clipRange = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(s.clipSound * 100)), 'class': 'phpmv-range', 'aria-label': 'Clip sound', 'oninput': () => {
+      clipVal.textContent = soundWords(Number(clipRange.value))
+    }, 'onchange': () => set({ clipSound: Number(clipRange.value) / 100 }) })
+
     stepStyle.append(
       h('div', { class: 'phpmv-sub' }, 'Pace'), cards, advanced,
       h('div', { class: 'phpmv-sub' }, 'Your device follows'), device,
       check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
+      field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default. It is saved with the project.'),
       h('div', { class: 'phpmv-sub' }, 'Transitions at the cuts'), fxSeg, effects,
       check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes and shakes'),
       h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'))

@@ -20,6 +20,7 @@ import { scaleTempo, strokeBand, strokeRate } from './tempo'
 import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
+import { clipLevel } from './mix'
 import { plan, repick, sourceSpan } from './planner'
 import { filterPool, needsSize } from './pool'
 import { DEFAULT_SETTINGS, parseProjects, projectSignature, readSettings, upsert } from './project'
@@ -208,6 +209,7 @@ export function createApp(ctx: PluginContext) {
   // ─── Saved bits ──────────────────────────────────────────────────────────
   const ready = (async () => {
     st.settings = readSettings(await ctx.storage.get('settings'))
+    applyClipSound()
     prefs = readPrefs(await ctx.storage.get('prefs'))
     const col = await ctx.storage.get<Record<string, number[]>>('colors')
     if (col && typeof col === 'object') {
@@ -234,8 +236,13 @@ export function createApp(ctx: PluginContext) {
   // The sound's volume and mute, kept across sessions.
   let vol = { volume: 1, muted: false }
   let volTimer: ReturnType<typeof setTimeout> | undefined
+  /** The clip on screen heard at the Clip sound level, under the song's own volume and mute. */
+  function applyClipSound() {
+    player.setClipSound(clipLevel(st.settings.clipSound, vol.volume, vol.muted))
+  }
   function applyVolume() {
     player.setVolume(vol.volume, vol.muted)
+    applyClipSound()
     clearTimeout(volTimer)
     volTimer = setTimeout(() => void ctx.storage.set('volume', vol).catch(() => {}), 300)
     changed()
@@ -260,6 +267,7 @@ export function createApp(ctx: PluginContext) {
     if (v && typeof v === 'object') {
       vol = { volume: typeof v.volume === 'number' && Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1, muted: v.muted === true }
       player.setVolume(vol.volume, vol.muted)
+      applyClipSound()
       changed()
     }
   }).catch(() => {})
@@ -890,6 +898,7 @@ export function createApp(ctx: PluginContext) {
         patch = { ...patch, rules: PRESETS[patch.pace] }
       st.settings = readSettings({ ...st.settings, ...patch })
       saveSettings()
+      applyClipSound()
       if (patch.fill !== undefined)
         player.setFill(st.settings.fill)
       // A new mode means another song: what was planned no longer plays.
@@ -1145,6 +1154,7 @@ export function createApp(ctx: PluginContext) {
       app.stop()
       st.settings = { ...p.settings }
       player.setFill(st.settings.fill)
+      applyClipSound()
       saveSettings()
       st.seed = p.seed
       st.project = { id: p.id, name: p.name }
@@ -1261,6 +1271,7 @@ export function createApp(ctx: PluginContext) {
       if (u.state.settings) {
         st.settings = u.state.settings
         saveSettings()
+        applyClipSound()
         applyTempo()
         musicActions = null
         if (ext?.active)
