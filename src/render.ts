@@ -79,6 +79,15 @@ export function recorderBitrate(size: ExportSize, fps: ExportFps): number {
   return Math.round(videoBitrate(size, fps) * 30 / fps)
 }
 
+/**
+ * The H.264 codecs to ask WebCodecs for, best first: High, then Main, then
+ * Baseline, at the level the size and frame rate need.
+ */
+export function avcCodecs(size: ExportSize, fps: ExportFps): string[] {
+  const level = AVC[size][fps].slice(-2)
+  return [`avc1.6400${level}`, `avc1.4D40${level}`, `avc1.42E0${level}`]
+}
+
 /** About how big the file gets, bytes. */
 export function estimateBytes(seconds: number, size: ExportSize, fps: ExportFps): number {
   return Math.max(0, seconds) * (videoBitrate(size, fps) + AUDIO_BITRATE) / 8
@@ -101,6 +110,88 @@ export function shiftActions(actions: readonly Action[], ms: number): Action[] {
       out.push({ at, pos: a.pos })
   }
   return out
+}
+
+// ─── The file's clock (the WebCodecs path) ─────────────────────────────────
+//
+// Frames and sound are stamped with the song's own time: frame n is the
+// picture at n / fps seconds of song, whenever it happened to be drawn, so
+// the frames are evenly spaced whatever the screen's refresh rate, and the
+// song starts exactly at the file's start.
+
+/** The last frame whose moment has come at song time `t`. */
+export function frameAt(t: number, fps: number): number {
+  return Math.floor(t * fps + 1e-6)
+}
+
+/** The middle value (NaN when there are none). */
+export function median(xs: readonly number[]): number {
+  if (!xs.length)
+    return Number.NaN
+  const s = [...xs].sort((a, b) => a - b)
+  const m = s.length >> 1
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+export interface SongClock {
+  /** A reading: the song was at `song` seconds when performance.now() was `now`. */
+  read: (now: number, song: number) => void
+  /** The song's time at performance.now() `now`, seconds; null before any reading. */
+  at: (now: number) => number | null
+  /** When (performance.now()) the song reaches `t` seconds; null before any reading. */
+  when: (t: number) => number | null
+}
+
+/**
+ * The song's clock, steadied. Read at any one moment, audio.currentTime is
+ * a few ms off either way (it moves in the steps the sound is rendered in),
+ * and frames timed by it came out unevenly. Against performance.now() its
+ * readings make a straight line: the song's start, in performance.now()
+ * terms, is the median of the last `keep` of them.
+ */
+export function createSongClock(keep = 120): SongClock {
+  const starts: number[] = []
+  let base: number | null = null
+  return {
+    read(now, song) {
+      starts.push(now - song * 1000)
+      if (starts.length > keep)
+        starts.shift()
+      base = median(starts)
+    },
+    at: now => (base === null ? null : (now - base) / 1000),
+    when: t => (base === null ? null : base + t * 1000),
+  }
+}
+
+/**
+ * Where the song is in the sound being captured: the AudioContext's time
+ * minus the song's, seconds, from readings of both taken together. Fixed
+ * from the first `settle` readings (one alone is off by a render block or
+ * two), and moved only when the last `settle` agree it moved by more than
+ * `tolerance` (the song stalled while the context ran on). Null until then.
+ */
+export function songOffset(readings: readonly number[], current: number | null, settle = 30, tolerance = 0.02): number | null {
+  if (readings.length < settle)
+    return current
+  if (current === null)
+    return median(readings.slice(0, settle))
+  const recent = median(readings.slice(-settle))
+  return Math.abs(recent - current) > tolerance ? recent : current
+}
+
+/**
+ * A block of captured sound in the file: it lands at frame `at` (of the
+ * file's sound), `length` frames long; the file has its first `written`
+ * frames and ends at `end`. What to do: silence to put in first (a gap),
+ * frames to drop off the block's start (already written, or before the
+ * song), and how many of it to take.
+ */
+export function placeSound(at: number, length: number, written: number, end: number): { pad: number, skip: number, take: number } {
+  const pad = Math.max(0, Math.min(at, end) - written)
+  const skip = Math.min(length, Math.max(0, written - at))
+  const take = Math.max(0, Math.min(length - skip, end - written - pad))
+  return { pad, skip, take }
 }
 
 // ─── What's on screen ──────────────────────────────────────────────────────
