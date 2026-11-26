@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { clipLevel, deckGains } from '../src/mix.ts'
+import { clipLevel, deckGains, heardAt, readClipLevels } from '../src/mix.ts'
 import { DEFAULT_SETTINGS, readSettings } from '../src/project.ts'
 
 const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`)
@@ -31,5 +31,17 @@ describe('clip sound', () => {
     // Off, paused, or nothing on screen: all silent.
     assert.deepEqual(deckGains(3, [1], 0), [0, 0, 0])
     assert.deepEqual(deckGains(3, [], 0.5), [0, 0, 0])
+  })
+
+  it('takes each clip at its own level: muted is silent, one never set at full', () => {
+    assert.deepEqual(deckGains(3, [0, 2], 1, [0, 1, 0.5]).map(x => Math.round(x * 1000) / 1000), [0, 0, 0.354])
+    assert.equal(heardAt(undefined), 1)
+    assert.equal(heardAt({ level: 0.4, muted: true }), 0)
+    assert.equal(heardAt({ level: 0.4 }), 0.4)
+  })
+
+  it('reads stored clip levels, keeping the volume of a muted one and leaving out the defaults', () => {
+    assert.deepEqual(readClipLevels({ a: { level: 0.4, muted: true, title: 'A' }, b: { level: 1 }, c: { level: 'x' }, d: { level: 1, muted: true } }), { a: { level: 0.4, muted: true, title: 'A' }, d: { level: 1, muted: true } })
+    assert.deepEqual(readClipLevels([1]), {})
   })
 })

@@ -142,10 +142,10 @@ export function poolAdvice(count: number, durationS: number): { level: 'error' |
   return null
 }
 
-export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'louder' | 'quieter' | 'like' | 'ban' | 'undo' | 'delete'
+export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'muteMusic' | 'clipLouder' | 'clipQuieter' | 'louder' | 'quieter' | 'like' | 'ban' | 'undo' | 'delete'
 
 /** What a key does on the page; null when it isn't ours (or the user is typing). Esc is never ours: it's panic. */
-export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }, typing: boolean): KeyAction | null {
+export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, shiftKey?: boolean }, typing: boolean): KeyAction | null {
   if (typing)
     return null
   // Ctrl+Z (Cmd+Z): undo; any other modifier key isn't ours.
@@ -160,7 +160,10 @@ export function keyAction(e: { key: string, ctrlKey?: boolean, metaKey?: boolean
     case 'ArrowLeft': return 'prev'
     case 'ArrowRight': return 'next'
     case '?': return 'help'
-    case 'm': case 'M': return 'mute'
+    // M: the picked cut's clip (or the music, with no cut picked); Shift+M always the music.
+    case 'm': case 'M': return e.shiftKey ? 'muteMusic' : 'mute'
+    case '[': return 'clipQuieter'
+    case ']': return 'clipLouder'
     case 'u': case 'U': return 'like'
     case 'd': case 'D': return 'ban'
     case 'Delete': case 'Backspace': return 'delete'

@@ -23,7 +23,9 @@ import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
 import { startExport } from './exporter'
-import { clipLevel } from './mix'
+import type { ClipLevel } from './mix'
+import { clipLevel, heardAt, readClipLevels } from './mix'
+import { varyActions } from './vary'
 import { fileBase, pickFormat, shiftActions } from './render'
 import { plan, repick, sourceSpan } from './planner'
 import { filterPool, needsSize } from './pool'
@@ -214,6 +216,8 @@ export function createApp(ctx: PluginContext) {
   /** Fingerprints by library id (likes and bans are kept by them). */
   const fps = new Map<string, string>()
   let prefs: Prefs = NO_PREFS
+  /** Each clip's own sound (its volume, muted), by fingerprint like the likes and bans. */
+  let levels: Record<string, ClipLevel> = {}
   /** Undo for cut and caption edits (and reshuffles): what they changed, before. */
   interface Snapshot { shots: Cut[], cuts: Cut[], captions: Caption[], prefs: Prefs, settings?: Settings }
   const undos = createUndo<Snapshot>(30)
@@ -239,6 +243,7 @@ export function createApp(ctx: PluginContext) {
     st.settings = readSettings(await ctx.storage.get('settings'))
     applyClipSound()
     prefs = readPrefs(await ctx.storage.get('prefs'))
+    levels = readClipLevels(await ctx.storage.get('clipLevels'))
     const col = await ctx.storage.get<Record<string, number[]>>('colors')
     if (col && typeof col === 'object') {
       for (const [k, v] of Object.entries(col)) {
@@ -396,17 +401,21 @@ export function createApp(ctx: PluginContext) {
   /** The music's script, as playhound makes it: what the device plays in Make. */
   function musicScript(a: MusicAnalysis): Action[] {
     const r = strokeInfo(a)
-    const key = `${a.bpm}|${a.beats.length}|${r.rate}`
+    const d = st.settings.depth
+    const opts = { ...strokeBand(r.rate), ...(d ? { minDepth: d.min, maxDepth: d.max, depthFollows: d.follows, anchor: d.anchor } : {}) }
+    const key = `${a.bpm}|${a.beats.length}|${r.rate}|${JSON.stringify(d)}`
     if (!musicActions || musicKey !== key) {
       // A band around the chosen rate, so it strokes at that subdivision.
       musicStrokes = null
+      planStrokes = []
       let actions: { at: number, pos: number }[] | null = null
       // playhound 2.2.4 on: the script with its strokes, so cuts land on the very bottoms it was made from.
       if (typeof ctx.music.plan === 'function') {
         try {
-          const p = ctx.music.plan(a, strokeBand(r.rate))
+          const p = ctx.music.plan(a, opts)
           if (Array.isArray(p?.actions) && Array.isArray(p?.strokes)) {
             actions = p.actions
+            planStrokes = p.strokes.filter(s => Number.isFinite(s.at) && Number.isFinite(s.top) && Number.isFinite(s.end))
             musicStrokes = p.strokes
               .filter(s => Number.isFinite(s.at) && Number.isFinite(s.end) && s.end > s.at)
               .map(s => ({ start: s.at / 1000, end: s.end / 1000, amp: Math.round(Math.max(0, Math.min(1, s.depth)) * 100), pos: 0 }))
@@ -417,10 +426,27 @@ export function createApp(ctx: PluginContext) {
           musicStrokes = null
         }
       }
-      musicActions = cleanActions(actions ?? ctx.music.script(a, strokeBand(r.rate)))
+      musicActions = cleanActions(actions ?? ctx.music.script(a, opts))
       musicKey = key
+      varied = null
     }
     return musicActions
+  }
+
+  /** The strokes music.plan made the script from (playhound 2.2.4 on), for variation. */
+  let planStrokes: { at: number, top: number, end: number }[] = []
+  let varied: { key: string, actions: Action[] } | null = null
+  /** What the device plays on the music: its script, with the variation set (Make). */
+  function deviceMusic(a: MusicAnalysis): Action[] {
+    const base = musicScript(a)
+    const amount = st.settings.vary
+    if (!(amount > 0) || !planStrokes.length)
+      return base
+    const ceiling = strokeInfo(a).ceiling
+    const key = `${musicKey}|${amount}|${ceiling}|${st.seed}`
+    if (varied?.key !== key)
+      varied = { key, actions: varyActions(base, planStrokes, amount, ceiling, st.seed) }
+    return varied.actions
   }
 
   /** The device's stroke rate for the chosen strokes per beat, under the user's speed ceiling. */
@@ -562,7 +588,7 @@ export function createApp(ctx: PluginContext) {
   }
 
   async function loadKeys(pool: readonly ClipProfile[]) {
-    if (!prefs.likes.length && !prefs.bans.length)
+    if (!prefs.likes.length && !prefs.bans.length && !Object.keys(levels).length)
       return
     const todo = pool.filter(c => !fps.has(c.id))
     if (!todo.length)
@@ -576,6 +602,36 @@ export function createApp(ctx: PluginContext) {
 
   function savePrefs() {
     void ctx.storage.set('prefs', prefs).catch(() => {})
+  }
+
+  // ─── Each clip's own sound ───────────────────────────────────────────────
+  /** The levels by library id, for the clips whose fingerprint is known: what the player (and an export) mixes by. */
+  function levelMap(): Map<string, number> {
+    const out = new Map<string, number>()
+    for (const [id, key] of fps) {
+      const l = levels[key]
+      if (l)
+        out.set(id, heardAt(l))
+    }
+    return out
+  }
+  function pushLevels() {
+    player.setClipLevels(levelMap())
+  }
+  /** The plan's clips' fingerprints, so their levels apply (a project opened, a clip swapped in). */
+  let keysGen = 0
+  async function planKeys() {
+    if (!Object.keys(levels).length)
+      return
+    const gen = ++keysGen
+    const todo = [...new Set(st.shots.map(c => c.video))].filter(v => !fps.has(v))
+    await eachLimit(todo, 6, async (v) => {
+      await keyFor(v)
+    })
+    if (gen === keysGen && todo.length) {
+      pushLevels()
+      changed()
+    }
   }
 
   // ─── Planning ────────────────────────────────────────────────────────────
@@ -680,6 +736,8 @@ export function createApp(ctx: PluginContext) {
     if (st.selected >= shots.length)
       st.selected = -1
     player.setCuts(st.cuts)
+    pushLevels()
+    void planKeys()
     scheduleTransitions()
     showCaptions()
     if (ext?.active && st.settings.device === 'clips')
@@ -710,7 +768,7 @@ export function createApp(ctx: PluginContext) {
   // ─── Transitions ─────────────────────────────────────────────────────────
   function scheduleTransitions() {
     const a = st.analysis
-    const downs = a ? new Set(downbeats(a).map(i => Math.round(a.beats[i] * 100))) : null
+    const downs = a ? new Set(downbeats(a)) : null
     const cues: Cue[] = st.cuts.map((c, i) => {
       const slot = display.find(d => Math.abs(d.start - c.start) < 0.03)
       const prev = st.cuts[i - 1]
@@ -718,7 +776,9 @@ export function createApp(ctx: PluginContext) {
       return {
         start: c.start,
         energy: slot?.energy ?? 0.5,
-        downbeat: downs ? downs.has(Math.round(c.start * 100)) || downs.has(Math.round(c.start * 100) - 1) || downs.has(Math.round(c.start * 100) + 1) : c.bars >= 1,
+        // On a bar line: its nearest beat is a downbeat. A cut moved onto a
+        // stroke bottom (Land on the stroke) sits up to half a beat off it.
+        downbeat: a && downs ? onDownbeat(a.beats, downs, c.start) : c.bars >= 1,
         afterBreak: !!prev && prev.bars === 0 && c.bars > 0,
         flash: slot?.flash ?? shot?.lane !== undefined,
       }
@@ -729,6 +789,25 @@ export function createApp(ctx: PluginContext) {
     fxPlan = scheduleFx(cues, t, st.seed, reduced)
     flashColor = t.flashColor === 'accent' ? accent : '#fff'
     player.setFx(fxPlan, flashColor)
+  }
+  /** Whether t is nearer a downbeat than any other beat, within 0.4 of a beat. */
+  function onDownbeat(beats: readonly number[], downs: ReadonlySet<number>, t: number): boolean {
+    let lo = 0
+    let hi = beats.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (beats[mid] < t)
+        lo = mid + 1
+      else
+        hi = mid
+    }
+    const i = lo > 0 && (lo >= beats.length || t - beats[lo - 1] < beats[lo] - t) ? lo - 1 : lo
+    if (i < 0 || i >= beats.length || !downs.has(i))
+      return false
+    const prev = i > 0 ? beats[i] - beats[i - 1] : Number.POSITIVE_INFINITY
+    const next = i + 1 < beats.length ? beats[i + 1] - beats[i] : Number.POSITIVE_INFINITY
+    const beat = Math.min(prev, next)
+    return Math.abs(beats[i] - t) <= 0.4 * (Number.isFinite(beat) ? beat : 0.5)
   }
   /** The transitions as scheduled, for the export. */
   let fxPlan: FxPlay[][] = []
@@ -809,7 +888,7 @@ export function createApp(ctx: PluginContext) {
       return { video: st.pmv }
     if (!st.analysis)
       throw new Error('Pick the song again to play this project.')
-    return { scripts: [{ axis: 'L0', name: 'phpmv (the music)', actions: musicScript(st.analysis) }] }
+    return { scripts: [{ axis: 'L0', name: 'phpmv (the music)', actions: deviceMusic(st.analysis) }] }
   }
 
   /** The script the device plays, as actions: what Save funscript saves. */
@@ -988,6 +1067,12 @@ export function createApp(ctx: PluginContext) {
       if (st.settings.device !== before.device) {
         musicActions = null
         if (ext?.active)
+          refollow()
+      }
+      else if (st.settings.vary !== before.vary || JSON.stringify(st.settings.depth) !== JSON.stringify(before.depth)) {
+        if (JSON.stringify(st.settings.depth) !== JSON.stringify(before.depth))
+          musicActions = null
+        if (ext?.active && st.settings.mode === 'make' && st.settings.device === 'auto')
           refollow()
       }
       changed()
@@ -1221,6 +1306,7 @@ export function createApp(ctx: PluginContext) {
           calm: calmCaptions,
           fill: st.settings.fill,
           clipSound: st.settings.clipSound,
+          clipLevels: levelMap(),
           size,
           fps,
           format,
@@ -1536,6 +1622,62 @@ export function createApp(ctx: PluginContext) {
       savePrefs()
       changed()
       await app.another(i, true)
+    },
+    /** Whether the planned cut i's piece is one of the likes (once its video's fingerprint is known). */
+    liked(i: number): boolean {
+      const c = st.shots[i]
+      const key = c && fps.get(c.video)
+      if (!c || !key)
+        return false
+      const to = c.from + sourceSpan(c)
+      return prefs.likes.some(p => p.key === key && p.from < to && c.from < p.to)
+    },
+
+    // ─── Each clip's own sound ─────────────────────────────────────────────
+    /** The planned cut i's clip's own sound: its volume and whether it's muted (full and on for one never set). */
+    clipLevel(i: number): ClipLevel {
+      const c = st.shots[i]
+      const key = c && fps.get(c.video)
+      return (key && levels[key]) || { level: 1 }
+    },
+    /**
+     * Set the planned cut i's clip's own sound, for every PMV it's in (by its
+     * video's fingerprint). Unmuting a clip turned down to nothing brings it
+     * back to full; turning one up unmutes it.
+     */
+    async setClipLevel(i: number, patch: { level?: number, muted?: boolean }) {
+      const c = st.shots[i]
+      if (!c)
+        return
+      const key = await keyFor(c.video)
+      const was = levels[key] ?? { level: 1 }
+      let level = Math.round(Math.max(0, Math.min(1, patch.level ?? was.level)) * 100) / 100
+      let muted = patch.muted ?? was.muted ?? false
+      if (patch.level !== undefined && level > 0)
+        muted = false
+      if (patch.muted === false && level <= 0)
+        level = 1
+      const next = { ...levels }
+      if (level >= 1 && !muted)
+        delete next[key]
+      else
+        next[key] = { level, ...(muted ? { muted } : {}), title: titles.get(c.video) ?? c.video }
+      levels = next
+      void ctx.storage.set('clipLevels', levels).catch(() => {})
+      pushLevels()
+      changed()
+    },
+    /** Every clip whose sound was set, to look over. */
+    clipLevels: () => levels,
+    /** Back to full and unmuted: one clip (by its key in clipLevels) or every one. */
+    resetClipLevels(key?: string) {
+      const next = { ...levels }
+      if (key)
+        delete next[key]
+      levels = key ? next : {}
+      void ctx.storage.set('clipLevels', levels).catch(() => {})
+      pushLevels()
+      changed()
     },
     removePref(kind: 'likes' | 'bans', index: number) {
       prefs = { ...prefs, [kind]: prefs[kind].filter((_, k) => k !== index) }

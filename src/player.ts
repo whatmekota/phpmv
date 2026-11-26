@@ -111,6 +111,8 @@ export interface Player {
   setVolume: (volume: number, muted: boolean) => void
   /** The clip on screen's own sound, 0-1 (0: the clips are silent, the default). */
   setClipSound: (level: number) => void
+  /** Each clip's own level by library id, 0-1 (0 muted); a clip not in it at full. */
+  setClipLevels: (levels: ReadonlyMap<string, number>) => void
   /** The sound element, the decks and which of them are on screen now. */
   view: () => PlayerView
   state: () => PlayerState
@@ -181,6 +183,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   let shown: Deck | null = null
   let shownCut = -1
   let clipSound = 0
+  let clipLevels: ReadonlyMap<string, number> = new Map()
   /** The decks on screen (several for a split screen), each with the cut it shows. */
   const shownDecks = new Map<Deck, number>()
   /** The deck a crossfade is fading out, kept on its cut until it's gone. */
@@ -237,7 +240,8 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   /** Only the decks on screen are heard, at the clip sound level, and only while playing. */
   function mixClips(playing: boolean) {
-    const g = deckGains(decks.length, [...shownDecks.keys()].map(d => decks.indexOf(d)), playing ? clipSound : 0)
+    const own = decks.map(d => (d.video ? clipLevels.get(d.video) ?? 1 : 1))
+    const g = deckGains(decks.length, [...shownDecks.keys()].map(d => decks.indexOf(d)), playing ? clipSound : 0, own)
     decks.forEach((d, i) => {
       if (deps.gain) {
         deps.gain(i, g[i])
@@ -629,6 +633,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     },
     setClipSound(level) {
       clipSound = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
+      mixClips(!audio.paused && !audio.ended)
+    },
+    setClipLevels(levels) {
+      clipLevels = levels
       mixClips(!audio.paused && !audio.ended)
     },
     view() {

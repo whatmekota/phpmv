@@ -42,6 +42,37 @@ export interface Settings {
   tempo: 0.5 | 1 | 2
   /** The clip on screen's own sound under the music, 0–1; 0 (off) by default. */
   clipSound: number
+  /** Make, the device on the music: now and then two quick strokes in the time of one, and some short ones, 0–1. */
+  vary: number
+  /** Make, the device on the music: its strokes' depth and where they start; null is as playhound's Motion settings have it. */
+  depth: StrokeDepth | null
+}
+
+/** How deep the music's strokes go, as playhound's music motion sets it. */
+export interface StrokeDepth {
+  /** The shallowest (the quietest passages) and the deepest, 0–1. */
+  min: number
+  max: number
+  /** Depth follows the loudness; off, every stroke at `max`. */
+  follows: boolean
+  /** Strokes around the centre, or each from the bottom up. */
+  anchor: 'centre' | 'bottom'
+}
+
+/** playhound's own defaults, where "set here" starts from. */
+export const DEFAULT_DEPTH: StrokeDepth = { min: 0.35, max: 0.95, follows: true, anchor: 'centre' }
+
+export function readDepth(x: unknown): StrokeDepth | null {
+  if (!isObj(x))
+    return null
+  const d = DEFAULT_DEPTH
+  const max = Math.max(0.05, Math.min(1, num(x.max, d.max)))
+  return {
+    min: Math.max(0, Math.min(max, num(x.min, d.min))),
+    max,
+    follows: typeof x.follows === 'boolean' ? x.follows : d.follows,
+    anchor: oneOf(x.anchor, ['centre', 'bottom'] as const, d.anchor),
+  }
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -57,6 +88,8 @@ export const DEFAULT_SETTINGS: Settings = {
   spb: 1,
   tempo: 1,
   clipSound: 0,
+  vary: 0,
+  depth: null,
 }
 
 export interface Project {
@@ -122,6 +155,8 @@ export function readSettings(x: unknown): Settings {
     spb: o.spb === 0.5 || o.spb === 2 ? o.spb : 1,
     tempo: o.tempo === 0.5 || o.tempo === 2 ? o.tempo : 1,
     clipSound: Math.round(Math.max(0, Math.min(1, num(o.clipSound, d.clipSound))) * 100) / 100,
+    vary: Math.round(Math.max(0, Math.min(1, num(o.vary, d.vary))) * 100) / 100,
+    depth: readDepth(o.depth),
   }
 }
 

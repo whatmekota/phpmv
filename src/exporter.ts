@@ -37,6 +37,8 @@ export interface ExportJob {
   fill: boolean
   /** The clips' own sound under the song, 0–1. */
   clipSound: number
+  /** Each clip's own level by library id (0 muted); a clip not in it at full. */
+  clipLevels?: ReadonlyMap<string, number>
   size: ExportSize
   fps: ExportFps
   format: ExportFormat
@@ -143,6 +145,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
   player.setFill(job.fill)
   player.setVolume(1, false)
   player.setClipSound(job.clipSound)
+  player.setClipLevels(job.clipLevels ?? new Map())
 
   // A frame only when asked for (requestFrame), one per frame of the file:
   // left to take them itself at the file's rate, it missed one in eight.
