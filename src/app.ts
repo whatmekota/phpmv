@@ -8,7 +8,9 @@ import type { Target } from './targets'
 import type { Prefs } from './taste'
 import type { Caption } from './captions'
 import type { ExternalCommand, ExternalPlayback, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
-import type { Cue } from './fx'
+import type { Cue, FxPlay } from './fx'
+import type { ExportRun } from './exporter'
+import type { ExportFormat, ExportFps, ExportSize } from './render'
 import { createPlayWatch, createTrophies, emptyFeats, FULL_PLAY, madeKey, readFeats } from './achievements'
 import { downbeats, laneRunSlots, panelsFor, placeCuts, refineCuts, splitSlots } from './cuts'
 import { songFacts } from './facts'
@@ -20,7 +22,9 @@ import { scaleTempo, strokeBand, strokeRate } from './tempo'
 import { scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
+import { startExport } from './exporter'
 import { clipLevel } from './mix'
+import { fileBase, pickFormat, shiftActions } from './render'
 import { plan, repick, sourceSpan } from './planner'
 import { filterPool, needsSize } from './pool'
 import { DEFAULT_SETTINGS, parseProjects, projectSignature, readSettings, upsert } from './project'
@@ -45,6 +49,28 @@ export const MAX_POOL = 400
 /** Clips remembered as unplayable (HLS, broken). */
 const MAX_UNPLAYABLE = 500
 const LABEL = 'Playing in phpmv'
+
+/** The video export, from its start until its file is saved or put away. */
+export interface ExportState {
+  phase: 'opening' | 'recording' | 'finishing' | 'done' | 'failed'
+  size: ExportSize
+  fps: ExportFps
+  format: ExportFormat
+  /** Song seconds recorded, of `duration`. */
+  time: number
+  duration: number
+  /** The files' name, without the extension. */
+  name: string
+  /** Done: the file's size in bytes, seconds where a clip came late, clips left out (titles). */
+  bytes?: number
+  lateS?: number
+  skipped?: string[]
+  /** Whether there is a device script to save beside it. */
+  hasScript: boolean
+  savedVideo?: boolean
+  savedScript?: boolean
+  error?: string
+}
 
 export interface Busy {
   text: string
@@ -78,6 +104,7 @@ export interface AppState {
   /** Clips in the pool at the last plan, and how many of them had usable action. */
   poolSize: number
   poolUsable: number
+  export: ExportState | null
 }
 
 export type App = ReturnType<typeof createApp>
@@ -137,6 +164,7 @@ export function createApp(ctx: PluginContext) {
     following: false,
     poolSize: 0,
     poolUsable: 0,
+    export: null,
   }
   const listeners = new Set<() => void>()
   const changed = () => {
@@ -247,6 +275,11 @@ export function createApp(ctx: PluginContext) {
     volTimer = setTimeout(() => void ctx.storage.set('volume', vol).catch(() => {}), 300)
     changed()
   }
+
+  // ─── The export ──────────────────────────────────────────────────────────
+  /** The recording under way, and the video made (with the device script to save beside it). */
+  let exportRun: ExportRun | null = null
+  let exportFile: { blob: Blob, offsetMs: number, actions: Action[] | null } | null = null
 
   // ─── The player ──────────────────────────────────────────────────────────
   const titles = new Map<string, string>()
@@ -655,11 +688,16 @@ export function createApp(ctx: PluginContext) {
   }
 
   // ─── Captions ────────────────────────────────────────────────────────────
+  /** The captions as shown, with when each goes, and whether their entrances are calm: the export draws the same. */
+  let captionPlan: { c: Caption, end: number }[] = []
+  let calmCaptions = false
   function showCaptions() {
     const beats = st.analysis?.beats ?? []
     const starts = [...new Set(st.cuts.map(c => c.start))].sort((a, b) => a - b)
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
-    player.setCaptions(st.captions.map(c => ({ c, end: captionEnd(c, beats, starts) })), st.settings.fx.reduceFlashing || reduced)
+    captionPlan = st.captions.map(c => ({ c, end: captionEnd(c, beats, starts) }))
+    calmCaptions = st.settings.fx.reduceFlashing || reduced
+    player.setCaptions(captionPlan, calmCaptions)
   }
   let captionSeq = 0
   const captionId = () => `${Date.now().toString(36)}${(captionSeq++).toString(36)}`
@@ -688,8 +726,13 @@ export function createApp(ctx: PluginContext) {
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e0559a'
     const t = st.settings.fx
-    player.setFx(scheduleFx(cues, t, st.seed, reduced), t.flashColor === 'accent' ? accent : '#fff')
+    fxPlan = scheduleFx(cues, t, st.seed, reduced)
+    flashColor = t.flashColor === 'accent' ? accent : '#fff'
+    player.setFx(fxPlan, flashColor)
   }
+  /** The transitions as scheduled, for the export. */
+  let fxPlan: FxPlay[][] = []
+  let flashColor = '#fff'
 
   async function makePlan(seed: number, label?: string) {
     await run('Planning', async (gen) => {
@@ -767,6 +810,15 @@ export function createApp(ctx: PluginContext) {
     if (!st.analysis)
       throw new Error('Pick the song again to play this project.')
     return { scripts: [{ axis: 'L0', name: 'phpmv (the music)', actions: musicScript(st.analysis) }] }
+  }
+
+  /** The script the device plays, as actions: what Save funscript saves. */
+  async function deviceActions(): Promise<Action[] | null> {
+    const dev = await deviceScripts()
+    let actions = dev.scripts?.[0]?.actions
+    if (!actions && st.pmv)
+      actions = (await pmvScript()) ?? undefined
+    return actions?.length ? actions : null
   }
 
   function title(): string {
@@ -1034,6 +1086,10 @@ export function createApp(ctx: PluginContext) {
     async play() {
       if (!st.cuts.length || player.state().empty)
         return
+      if (exportRun) {
+        ctx.ui.toast('A video is being exported', { detail: 'The PMV plays here again once the export is done or cancelled.' })
+        return
+      }
       if (player.state().playing) {
         player.pause()
         sendUpdate()
@@ -1075,15 +1131,12 @@ export function createApp(ctx: PluginContext) {
 
     async saveFunscript() {
       try {
-        const dev = await deviceScripts()
-        let actions = dev.scripts?.[0]?.actions
-        if (!actions && st.pmv)
-          actions = (await pmvScript()) ?? undefined
-        if (!actions?.length) {
+        const actions = await deviceActions()
+        if (!actions) {
           ctx.ui.toast('There is no script to save yet.')
           return
         }
-        const name = (st.project?.name ?? title()).replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'phpmv'
+        const name = fileBase(st.project?.name ?? title())
         const ok = await ctx.files.save(`${name}.funscript`, funscript(actions, name), { mime: 'application/json' })
         if (ok)
           ctx.ui.toast('Script saved', { tone: 'success' })
@@ -1091,6 +1144,183 @@ export function createApp(ctx: PluginContext) {
       catch (err) {
         ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
       }
+    },
+
+    // ─── Export ────────────────────────────────────────────────────────────
+    /** The video format the recorder here takes for that size and rate, or null when it can't record. */
+    exportFormat(size: ExportSize, fps: ExportFps): ExportFormat | null {
+      const MR = typeof MediaRecorder === 'function' ? MediaRecorder : null
+      return pickFormat(MR ? m => MR.isTypeSupported(m) : null, size, fps)
+    },
+    /** What is being recorded, for a preview; null when nothing is. */
+    exportCanvas: () => exportRun?.canvas ?? null,
+
+    /** Record the PMV to a video file, in real time. Its device script is kept to save beside it. */
+    async startExport(size: ExportSize, fps: ExportFps) {
+      // One at a time: st.export is there from the first click until it's put away.
+      if (exportRun || st.export || !st.cuts.length || st.busy)
+        return
+      const format = app.exportFormat(size, fps)
+      if (!format) {
+        ctx.ui.toast('This version of playhound can’t record video.', { tone: 'error' })
+        return
+      }
+      if (st.settings.mode === 'make' && !songFile) {
+        ctx.ui.toast(st.song ? `Pick “${st.song.name}” again to export this project.` : 'Pick a song first.')
+        return
+      }
+      const duration = player.state().duration || st.analysis?.duration || st.cuts[st.cuts.length - 1].end
+      const name = fileBase(st.project?.name ?? title())
+      exportFile = null
+      st.export = { phase: 'opening', size, fps, format, time: 0, duration, name, hasScript: false }
+      changed()
+      // The sound on a link of its own: the page's player and the export don't share one.
+      let src: string
+      let release: () => void
+      if (st.settings.mode === 'make') {
+        src = URL.createObjectURL(songFile!)
+        release = () => URL.revokeObjectURL(src)
+      }
+      else {
+        const h = st.pmv ? await ctx.library.open(st.pmv) : null
+        if (!h || h.kind === 'hls') {
+          h?.close()
+          st.export = null
+          changed()
+          ctx.ui.toast(h ? 'That PMV streams as HLS: phpmv can’t record its sound.' : 'That PMV isn’t in the library any more.', { tone: 'error' })
+          return
+        }
+        src = h.url
+        release = () => h.close()
+      }
+      // The script as the device plays it now: what goes beside the video.
+      let actions: Action[] | null = null
+      try {
+        actions = await deviceActions()
+      }
+      catch (err) {
+        ctx.log('no device script for the export:', err)
+      }
+      // Cancelled (or put away) while getting ready.
+      if (!st.export) {
+        release()
+        return
+      }
+      app.stop()
+      st.export = { ...st.export, hasScript: !!actions }
+      const css = getComputedStyle(document.documentElement)
+      let run: ExportRun
+      try {
+        run = startExport({
+          src,
+          cuts: st.cuts,
+          duration,
+          fx: fxPlan,
+          flashColor,
+          captions: captionPlan,
+          calm: calmCaptions,
+          fill: st.settings.fill,
+          clipSound: st.settings.clipSound,
+          size,
+          fps,
+          format,
+          font: getComputedStyle(document.body).fontFamily || 'sans-serif',
+          accent: css.getPropertyValue('--accent').trim() || '#e0559a',
+        }, {
+          open: id => ctx.library.open(id),
+          log: (...a) => ctx.log(...a),
+          onProgress(p) {
+            if (!st.export || exportRun !== run)
+              return
+            st.export = { ...st.export, phase: p.phase, time: p.time }
+            changed()
+          },
+        })
+      }
+      catch (err) {
+        release()
+        st.export = { ...st.export, phase: 'failed', error: err instanceof Error ? err.message : String(err) }
+        changed()
+        return
+      }
+      exportRun = run
+      changed()
+      try {
+        const r = await run.done
+        if (!r) {
+          st.export = null
+          return
+        }
+        exportFile = { blob: r.blob, offsetMs: r.offsetMs, actions }
+        st.export = { ...st.export!, phase: 'done', time: duration, bytes: r.blob.size, lateS: r.lateS, skipped: r.skipped.map(id => titles.get(id) ?? id) }
+        ctx.log(`exported ${format.mime} (${r.mime}), ${r.blob.size} bytes; the song starts ${r.offsetMs} ms in; ${r.lateS.toFixed(2)} s late`)
+        ctx.ui.toast('Your PMV video is ready to save', { tone: 'success' })
+      }
+      catch (err) {
+        ctx.log('export failed:', err)
+        if (st.export)
+          st.export = { ...st.export, phase: 'failed', error: err instanceof Error ? err.message : String(err) }
+      }
+      finally {
+        if (exportRun === run)
+          exportRun = null
+        release()
+        changed()
+      }
+    },
+
+    /** Stop recording; nothing is kept. */
+    cancelExport() {
+      if (exportRun) {
+        exportRun.cancel()
+      }
+      else if (st.export?.phase === 'opening') {
+        st.export = null
+        changed()
+      }
+    },
+
+    /** Save the exported video where the user picks (from a click). */
+    async saveExportVideo() {
+      const e = st.export
+      if (!exportFile || !e)
+        return
+      try {
+        if (await ctx.files.save(`${e.name}.${e.format.ext}`, exportFile.blob, { mime: exportFile.blob.type })) {
+          st.export = { ...e, savedVideo: true }
+          ctx.ui.toast('Video saved', { tone: 'success' })
+          changed()
+        }
+      }
+      catch (err) {
+        ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+      }
+    },
+
+    /** Save the device script beside it, lined up with the video's start (from a click). */
+    async saveExportScript() {
+      const e = st.export
+      if (!exportFile?.actions || !e)
+        return
+      try {
+        const text = funscript(shiftActions(exportFile.actions, exportFile.offsetMs), e.name)
+        if (await ctx.files.save(`${e.name}.funscript`, text, { mime: 'application/json' })) {
+          st.export = { ...e, savedScript: true }
+          ctx.ui.toast('Script saved', { tone: 'success' })
+          changed()
+        }
+      }
+      catch (err) {
+        ctx.ui.toast(err instanceof Error ? err.message : String(err), { tone: 'error' })
+      }
+    },
+
+    /** Put the export away: a running one is cancelled, a made video let go. */
+    closeExport() {
+      exportRun?.cancel()
+      exportFile = null
+      st.export = null
+      changed()
     },
 
     // ─── Projects ──────────────────────────────────────────────────────────
@@ -1356,6 +1586,9 @@ export function createApp(ctx: PluginContext) {
     },
 
     destroy() {
+      exportRun?.cancel()
+      exportRun = null
+      exportFile = null
       unfollow()
       clearTimeout(refollowTimer)
       player.destroy()

@@ -6,11 +6,13 @@ import type { DeviceSource, Project } from './project'
 import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
+import type { ExportFps, ExportSize } from './render'
 import { nearestBeat } from './captions'
 import { cutCounts, cutNumber, energyBins, keyAction, localBpm, neighbourShot, planSummary, poolAdvice, songFacts, summaryWords, whyWords } from './facts'
 import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
 import { filterPool, folders, looksLikePmv } from './pool'
 import { PRESETS } from './rules'
+import { estimateBytes } from './render'
 import { clock } from './schedule'
 
 /**
@@ -105,6 +107,7 @@ const ICON = {
   undo: svg('<path d="M5 6.5H10a3 3 0 0 1 0 6H6.5M5 6.5L7.5 4M5 6.5L7.5 9"/>'),
   vol: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/>'),
   muted: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6l3.5 4M14.5 6L11 10"/>'),
+  film: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6h12M2 10h12M5.5 3v3M10.5 3v3M5.5 10v3M10.5 10v3"/>'),
 }
 
 const iconBtn = (icon: string, title: string, onclick: () => void, cls = '') => {
@@ -240,7 +243,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   } }, 'Save project')
   const keepScript = h('button', { type: 'button', class: 'phpmv-btn', title: 'Save the script your device plays as a .funscript', onclick: () => void app.saveFunscript() }, 'Save funscript')
   const keepRow = h('div', { class: 'phpmv-row phpmv-keep', hidden: true }, keepProject, keepScript)
-  const foot = h('div', { class: 'phpmv-foot' }, footHint, makeBtn, h('div', { class: 'phpmv-row' }, shuffleBtn, footPlay), keepRow)
+  // The PMV as a video file, to play like any scripted video (with playhound's overlays).
+  const exportBtn = h('button', { type: 'button', class: 'phpmv-btn', title: 'Record this PMV to a video file, to save with its funscript', onclick: () => toggleExport(true) })
+  const exportRow = h('div', { class: 'phpmv-row phpmv-keep', hidden: true }, exportBtn)
+  const foot = h('div', { class: 'phpmv-foot' }, footHint, makeBtn, h('div', { class: 'phpmv-row' }, shuffleBtn, footPlay), keepRow, exportRow)
   const sidebar = h('aside', { class: 'phpmv-side' }, steps, foot)
 
   const guide = h('div', { class: 'phpmv-guide' })
@@ -300,7 +306,14 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   playerBox.append(transport)
   const stage = h('section', { class: 'phpmv-stage' }, playerBox, tlWrap, inspector)
   const main = h('div', { class: 'phpmv-main' }, sidebar, stage)
-  const page = h('div', { class: 'phpmv' }, head, main)
+  const exportCard = h('div', { 'class': 'phpmv-modal-card', 'role': 'dialog', 'aria-modal': 'true', 'aria-label': 'Export video' })
+  const exportModal = h('div', { class: 'phpmv-modal', hidden: true }, exportCard)
+  exportModal.addEventListener('pointerdown', (e) => {
+    // A click on the backdrop puts it away (a running export carries on).
+    if (e.target === exportModal)
+      toggleExport(false)
+  })
+  const page = h('div', { class: 'phpmv' }, head, main, exportModal)
   root.append(page)
 
   function fullscreen() {
@@ -739,7 +752,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       h('div', { class: 'phpmv-sub' }, 'Pace'), cards, advanced,
       h('div', { class: 'phpmv-sub' }, 'Your device follows'), device,
       check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
-      field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default. It is saved with the project.'),
+      field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default. It is saved with the project and goes into an exported video.'),
       h('div', { class: 'phpmv-sub' }, 'Transitions at the cuts'), fxSeg, effects,
       check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes and shakes'),
       h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'))
@@ -919,10 +932,144 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     shuffleBtn.disabled = !!st.busy || !st.cuts.length
     keepRow.hidden = !st.cuts.length
     keepProject.disabled = keepScript.disabled = !!st.busy
+    const ex = st.export
+    exportRow.hidden = !st.cuts.length && !ex
+    const pct = ex && ex.duration ? Math.round(Math.min(1, ex.time / ex.duration) * 100) : 0
+    const exportText = !ex
+      ? 'Export video…'
+      : ex.phase === 'done'
+        ? (ex.savedVideo ? 'Video saved' : 'Video ready: save it')
+        : ex.phase === 'failed'
+          ? 'The export stopped'
+          : `Exporting video… ${pct}%`
+    exportBtn.innerHTML = `${ICON.film}<span></span>`
+    exportBtn.lastElementChild!.textContent = exportText
+    exportBtn.classList.toggle('phpmv-primary', ex?.phase === 'done' && !ex.savedVideo)
     keepProject.textContent = st.project ? (app.dirty() ? 'Save project' : 'Project saved') : 'Save project…'
     const p = player.state()
     footPlay.disabled = !st.cuts.length || p.empty
     footPlay.innerHTML = `${p.playing ? ICON.pause : ICON.play}<span>${p.playing ? 'Pause' : 'Play'}</span>`
+  }
+
+  // ─── Export ──────────────────────────────────────────────────────────────
+  let exportOpen = false
+  let exportSize: ExportSize = '1080p'
+  let exportFps: ExportFps = 30
+  let exportKey = ''
+  const exportBar = h('div', { class: 'phpmv-progress phpmv-export-bar' }, h('div', { style: 'width:0%' }))
+  const exportLine = h('div', { class: 'phpmv-num' })
+  const exportPreview = h('div', { class: 'phpmv-export-preview' })
+
+  function toggleExport(force?: boolean) {
+    exportOpen = force ?? !exportOpen
+    exportKey = ''
+    drawExport()
+    if (exportOpen)
+      requestAnimationFrame(() => exportCard.querySelector<HTMLButtonElement>('.phpmv-primary:not(:disabled)')?.focus())
+  }
+
+  const setKids = (el: HTMLElement, ...kids: Kid[]) => el.replaceChildren(...kids.filter((k): k is Node | string => k !== null && k !== false && k !== undefined))
+  const btn = (label: string, onclick: () => void, opts: { primary?: boolean, disabled?: boolean, title?: string } = {}) =>
+    h('button', { type: 'button', class: `phpmv-btn${opts.primary ? ' phpmv-primary' : ''}`, disabled: !!opts.disabled, title: opts.title, onclick }, label)
+
+  function buildExportCard() {
+    const st = app.state()
+    const e = st.export
+    if (!e) {
+      const dur = duration()
+      const fmt = app.exportFormat(exportSize, exportFps)
+      const mb = Math.max(1, Math.round(estimateBytes(dur, exportSize, exportFps) / 1e6))
+      const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+      setKids(exportCard, 
+        h('h3', {}, 'Export video'),
+        h('p', {}, 'phpmv plays the PMV once and records it to a video file: the cuts, split screens, transitions and captions, with the song and the clip sound. It records in real time, so it takes as long as the PMV.'),
+        h('div', { class: 'phpmv-grid2' },
+          field('Size', segmented(exportSize, [{ value: '720p', label: '720p' }, { value: '1080p', label: '1080p' }], (v) => {
+            exportSize = v
+            drawExport()
+          }, 'Size')),
+          field('Frame rate', segmented(String(exportFps) as '30' | '60', [{ value: '30', label: '30 fps' }, { value: '60', label: '60 fps', title: 'Smoother, a bigger file and more work for the computer' }], (v) => {
+            exportFps = Number(v) as ExportFps
+            drawExport()
+          }, 'Frame rate'))),
+        fmt
+          ? h('p', { class: 'phpmv-muted phpmv-num' }, `${fmt.label} · ${clock(dur)} long · about ${mb} MB`)
+          : h('p', { class: 'phpmv-warn-text' }, 'This version of playhound can’t record video: it has no video recorder.'),
+        st.settings.clipSound > 0 ? null : h('p', { class: 'phpmv-hint' }, 'Clip sound is off, so only the music is heard. Turn it up under Style to mix the clips’ own sound in.'),
+        h('p', { class: 'phpmv-hint' }, 'Then save the video and its funscript under the same name, in the same folder: playhound, or any other player, plays them together as a scripted PMV, overlays and all. Keep playhound open while it records; you can leave this page.'),
+        h('p', { class: 'phpmv-hint' }, 'A clip that streams from a site that won’t allow recording it is left out: the shot before stays on.'),
+        android ? h('p', { class: 'phpmv-hint phpmv-warn-text' }, 'On Android the video goes out through the share sheet, which may not take a long one: 720p at 30 fps keeps it smallest.') : null,
+        h('div', { class: 'phpmv-row phpmv-modal-actions' },
+          btn('Cancel', () => toggleExport(false)),
+          btn('Start export', () => void app.startExport(exportSize, exportFps), { primary: true, disabled: !fmt || !st.cuts.length || !!st.busy, title: st.busy ? st.busy.text : undefined })))
+      return
+    }
+    if (e.phase === 'opening' || e.phase === 'recording' || e.phase === 'finishing') {
+      const c = app.exportCanvas()
+      exportPreview.replaceChildren(...(c ? [c] : []))
+      setKids(exportCard, 
+        h('h3', {}, 'Exporting video'),
+        exportPreview,
+        exportBar,
+        exportLine,
+        h('p', { class: 'phpmv-hint' }, `${e.size} at ${e.fps} fps, ${e.format.label}. It records in real time: you can hide this or leave the page, but keep playhound open.`),
+        h('div', { class: 'phpmv-row phpmv-modal-actions' },
+          btn('Hide', () => toggleExport(false)),
+          btn('Cancel export', () => app.cancelExport())))
+      return
+    }
+    if (e.phase === 'failed') {
+      setKids(exportCard, 
+        h('h3', {}, 'The export stopped'),
+        h('p', {}, e.error || 'Something went wrong while recording.'),
+        h('div', { class: 'phpmv-row phpmv-modal-actions' }, btn('Close', () => {
+          app.closeExport()
+          toggleExport(false)
+        }, { primary: true })))
+      return
+    }
+    const mb = (e.bytes ?? 0) / 1e6
+    const skipped = e.skipped ?? []
+    setKids(exportCard, 
+      h('h3', {}, 'Your video is ready'),
+      h('p', { class: 'phpmv-num' }, `${clock(e.duration)} · ${e.size} at ${e.fps} fps · ${e.format.label} · ${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`),
+      (e.lateS ?? 0) >= 0.5 ? h('p', { class: 'phpmv-warn-text' }, `Some clips came late (${(e.lateS ?? 0).toFixed(1)} s in all), and the shot before stayed on there. 720p or 30 fps gives the computer more time.`) : null,
+      skipped.length ? h('p', { class: 'phpmv-warn-text' }, `Left out, since ${skipped.length === 1 ? 'it' : 'they'} wouldn’t play here: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ''}.`) : null,
+      h('p', { class: 'phpmv-hint' }, e.hasScript
+        ? 'Save both under the same name, in the same folder, and playhound plays the video with its script like any scripted video. The script is lined up with the video’s start.'
+        : 'There is no device script to save with it.'),
+      h('div', { class: 'phpmv-row phpmv-modal-actions' },
+        btn(e.savedVideo ? 'Video saved' : 'Save video', () => void app.saveExportVideo(), { primary: !e.savedVideo }),
+        btn(e.savedScript ? 'Funscript saved' : 'Save funscript', () => void app.saveExportScript(), { primary: !!e.savedVideo && !e.savedScript, disabled: !e.hasScript })),
+      h('div', { class: 'phpmv-row phpmv-modal-actions' },
+        e.savedVideo ? null : btn('Hide', () => toggleExport(false), { title: 'Keep the video to save later' }),
+        btn(e.savedVideo ? 'Done' : 'Discard video', () => {
+          app.closeExport()
+          toggleExport(false)
+        })))
+  }
+
+  /** The export card, built again only when its state changes; the progress moves in place. */
+  function drawExport() {
+    const st = app.state()
+    const e = st.export
+    exportModal.hidden = !exportOpen
+    if (!exportOpen)
+      return
+    const key = `${e?.phase ?? 'setup'}|${exportSize}|${exportFps}|${e?.savedVideo}|${e?.savedScript}|${st.settings.clipSound > 0}|${st.cuts.length > 0}|${!!st.busy}|${!!app.exportCanvas()}`
+    if (key !== exportKey) {
+      exportKey = key
+      buildExportCard()
+    }
+    if (e && (e.phase === 'opening' || e.phase === 'recording' || e.phase === 'finishing')) {
+      const f = e.duration ? Math.min(1, e.time / e.duration) : 0;
+      (exportBar.firstElementChild as HTMLElement).style.width = `${Math.round(f * 100)}%`
+      exportLine.textContent = e.phase === 'opening'
+        ? 'Opening the first clips…'
+        : e.phase === 'finishing'
+          ? 'Finishing the file…'
+          : `Recording ${clock(e.time)} of ${clock(e.duration)} · ${clock(Math.max(0, e.duration - e.time))} left`
+    }
   }
 
   // ─── Timeline ────────────────────────────────────────────────────────────
@@ -1303,6 +1450,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const focus = document.activeElement
     if (!root.isConnected || (focus && focus !== document.body && !root.contains(focus)))
       return
+    // The export card is open: its buttons take the keys.
+    if (exportOpen)
+      return
     const t = e.target as HTMLElement | null
     const typing = !!t && (t.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
     const act = keyAction(e, typing)
@@ -1404,6 +1554,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     buildHeadProject()
     buildGuide()
     updateFoot()
+    drawExport()
     const p = player.state()
     playBtn.disabled = !st.cuts.length || p.empty
     stopBtn.disabled = p.empty

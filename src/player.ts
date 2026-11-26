@@ -28,7 +28,8 @@ import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from '.
  * (MediaHandles), a handful at most.
  *
  * The clips are silent unless Clip sound is up; then only the deck (or a
- * split screen's decks) on screen is heard (mix.ts).
+ * split screen's decks) on screen is heard (mix.ts). The export runs a
+ * player of its own off the page and draws what view() says is on screen.
  */
 
 /**
@@ -43,6 +44,29 @@ export interface PlayerDeps {
   /** A clip that won't play here (HLS, a decode error): it is skipped. */
   unplayable: (video: string, why: string) => void
   log: (...args: unknown[]) => void
+  /**
+   * The export: each deck's clip sound goes to a WebAudio gain set here
+   * (the element itself stays at full volume, unmuted), instead of the
+   * element's own volume.
+   */
+  gain?: (deck: number, level: number) => void
+  /**
+   * The export: media from another origin (a streamed clip) loads with CORS,
+   * so drawing it doesn't taint the canvas; one that won't is skipped.
+   */
+  cors?: boolean
+  /** The export: the picture runs this far ahead of the song's clock, seconds (its frames reach the file later than its sound). */
+  lead?: number
+}
+
+/** What is on screen, for drawing it somewhere else (the export). */
+export interface PlayerView {
+  audio: HTMLAudioElement
+  decks: readonly HTMLVideoElement[]
+  /** The decks on screen, each with the cut it shows: one, or a split screen's panels. */
+  shown: { deck: number, cut: number }[]
+  /** The deck a crossfade is fading out under the new one, with its cut. */
+  under: { deck: number, cut: number } | null
 }
 
 export interface PlayerState {
@@ -87,6 +111,8 @@ export interface Player {
   setVolume: (volume: number, muted: boolean) => void
   /** The clip on screen's own sound, 0-1 (0: the clips are silent, the default). */
   setClipSound: (level: number) => void
+  /** The sound element, the decks and which of them are on screen now. */
+  view: () => PlayerView
   state: () => PlayerState
   /** Back to the start, paused, every clip let go. The song stays loaded. */
   stop: () => void
@@ -116,7 +142,9 @@ export function createPlayer(deps: PlayerDeps): Player {
   const decks: Deck[] = []
   for (let i = 0; i < MAX_DECKS; i++) {
     const el = document.createElement('video')
-    el.muted = true
+    // Silent until on screen with Clip sound up; for the export, always
+    // playing into its gain (a muted element gives WebAudio silence).
+    el.muted = !deps.gain
     el.playsInline = true
     el.preload = 'auto'
     el.disablePictureInPicture = true
@@ -198,10 +226,23 @@ export function createPlayer(deps: PlayerDeps): Player {
     list.forEach((c, i) => byLane[Math.min(MAX_DECKS - 1, c.lane ?? i % 3)].push(i))
   }
 
+  /** Media from another origin loads with CORS in the export (deps.cors). */
+  function setSrc(el: HTMLMediaElement, url: string) {
+    if (deps.cors) {
+      const local = url.startsWith('blob:') || url.startsWith('data:') || (typeof location !== 'undefined' && url.startsWith(location.origin))
+      el.crossOrigin = local ? null : 'anonymous'
+    }
+    el.src = url
+  }
+
   /** Only the decks on screen are heard, at the clip sound level, and only while playing. */
   function mixClips(playing: boolean) {
     const g = deckGains(decks.length, [...shownDecks.keys()].map(d => decks.indexOf(d)), playing ? clipSound : 0)
     decks.forEach((d, i) => {
+      if (deps.gain) {
+        deps.gain(i, g[i])
+        return
+      }
       const mute = g[i] <= 0
       if (d.el.muted !== mute)
         d.el.muted = mute
@@ -392,8 +433,8 @@ export function createPlayer(deps: PlayerDeps): Player {
     // Off the page (it left the stage): nothing to show, so nothing to open.
     if (!cuts.length || !audio.src || !box.isConnected)
       return
-    const t = audio.currentTime
     const playing = !audio.paused && !audio.ended
+    const t = audio.currentTime + (playing ? deps.lead ?? 0 : 0)
 
     const now = performance.now()
     decks.forEach((d, lane) => {
@@ -417,7 +458,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       const expected = sourceTimeAt(cut, t)
       let jump = false
       if (d.video !== cut.video) {
-        d.el.src = h.url
+        setSrc(d.el, h.url)
         d.video = cut.video
         d.parkedFor = -1
         jump = true
@@ -527,7 +568,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       index(list)
       duration = dur
       if (audio.src !== src)
-        audio.src = src
+        setSrc(audio, src)
       audio.currentTime = 0
       setNote(list.length ? '' : 'Plan a PMV to see it here.')
       startLoop()
@@ -589,6 +630,15 @@ export function createPlayer(deps: PlayerDeps): Player {
     setClipSound(level) {
       clipSound = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
       mixClips(!audio.paused && !audio.ended)
+    },
+    view() {
+      const under = fading && performance.now() < fading.until ? { deck: decks.indexOf(fading.deck), cut: fading.cut } : null
+      return {
+        audio,
+        decks: decks.map(d => d.el),
+        shown: [...shownDecks].map(([d, cut]) => ({ deck: decks.indexOf(d), cut })),
+        under,
+      }
     },
     state,
     stop() {

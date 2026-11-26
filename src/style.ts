@@ -298,6 +298,16 @@ export const CSS = `
 }
 /* Phone width: everything in one column, nothing cut off; rows wrap. */
 .phpmv-phone .phpmv-head { padding: 8px 10px; }
+/* The export: a card over the page, the frame being recorded in it. */
+.phpmv-modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.55); }
+.phpmv-modal[hidden] { display: none; }
+.phpmv-modal-card { width: min(520px, 100%); max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--bg-850, #18151d); border: 1px solid var(--border); border-radius: var(--radius-md, 10px); box-shadow: 0 16px 48px rgba(0,0,0,.5); }
+.phpmv-modal-card > h3 { margin: 0; }
+.phpmv-modal-card .phpmv-field > .phpmv-seg { align-self: flex-start; }
+.phpmv-modal-actions { justify-content: flex-end; flex-wrap: wrap; }
+.phpmv-export-preview { aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; }
+.phpmv-export-canvas { display: block; width: 100%; height: 100%; }
+.phpmv-export-bar { height: 6px; }
 .phpmv-phone .phpmv-brand { display: none; }
 .phpmv-phone .phpmv-status { flex-basis: 100%; order: 9; }
 .phpmv-phone .phpmv-status:empty { display: none; }
