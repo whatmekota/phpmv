@@ -179,10 +179,11 @@ select.phpmv-input { cursor: pointer; }
 /* Switches: words on the left, the switch on the right. */
 .phpmv-check { display: flex; gap: 12px; align-items: center; justify-content: space-between; cursor: pointer; font-size: 13px; min-width: 0; }
 .phpmv-check-text { min-width: 0; }
-.phpmv-switch { -webkit-appearance: none; appearance: none; position: relative; flex: none; width: 28px; height: 16px; margin: 0; border-radius: 999px; background: var(--s600); cursor: pointer; transition: background-color .2s; }
-.phpmv-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: var(--sh-sm); transition: transform .25s var(--ease-spring, cubic-bezier(.34, 1.56, .64, 1)); }
-.phpmv-switch:checked { background: var(--accent); }
-.phpmv-switch:checked::before { transform: translateX(12px); }
+/* Specific enough to beat playhound's own input[type=checkbox] (14 by 14), which squashed the track under the knob. */
+.phpmv input[type=checkbox].phpmv-switch { -webkit-appearance: none; appearance: none; position: relative; flex: none; box-sizing: border-box; width: 28px; min-width: 28px; height: 16px; margin: 0; padding: 0; border: 0; border-radius: 999px; background: var(--s600); cursor: pointer; transition: background-color .2s; }
+.phpmv input[type=checkbox].phpmv-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: var(--sh-sm); transition: transform .25s var(--ease-spring, cubic-bezier(.34, 1.56, .64, 1)); }
+.phpmv input[type=checkbox].phpmv-switch:checked { background: var(--accent); }
+.phpmv input[type=checkbox].phpmv-switch:checked::before { transform: translateX(12px); }
 .phpmv-grid2, .phpmv-grid3 { display: grid; gap: 10px; }
 .phpmv-grid2 { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .phpmv-grid3 { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
