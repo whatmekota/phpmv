@@ -5,6 +5,7 @@ import type { Cut } from './planner'
 import type { Player, PlayerView } from './player'
 import type { ExportFormat, ExportFps, ExportSize, Look, Rect } from './render'
 import type { MediaHandle } from './types'
+import { clipLimiter } from './bus'
 import { openCodecs, openTap } from './codecs'
 import { createPlayer } from './player'
 import { AUDIO_BITRATE, avcCodecs, captionLook, createSongClock, EXPORT_SIZES, fitRect, frameAt, fxLook, median, onScreen, panelRect, placeSound, PLAIN, recorderBitrate, songOffset, videoBitrate, wrapWords } from './render'
@@ -44,9 +45,9 @@ export interface ExportJob {
   /** Reduce flashing: no flashing caption entrances. */
   calm: boolean
   fill: boolean
-  /** The clips' own sound under the song, 0–1. */
+  /** The clips' own sound under the song, 0–2. */
   clipSound: number
-  /** Each clip's own level by library id (0 muted); a clip not in it at full. */
+  /** Each clip's own level by library id, a factor (0 muted; over 1 turned up or evened out); a clip not in it at 1. */
   clipLevels?: ReadonlyMap<string, number>
   size: ExportSize
   fps: ExportFps
@@ -612,6 +613,8 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
     holder.append(p.el)
     const view0 = p.view()
     ac.createMediaElementSource(view0.audio).connect(into)
+    // The clips through a limiter of their own: one turned up past 100%, or evened out, bends instead of clipping.
+    const clipsOut = clipLimiter(ac, into)
     view0.decks.forEach((el, i) => {
       // A clip off its own speed (fitted to the beat, or pulled onto its cut)
       // keeping its pitch has its sound stretched, and its clock, which picks
@@ -621,7 +624,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
       el.preservesPitch = false
       const node = ac.createGain()
       node.gain.value = 0
-      ac.createMediaElementSource(el).connect(node).connect(into)
+      ac.createMediaElementSource(el).connect(node).connect(clipsOut)
       gains[i] = node
     })
     p.setFx(job.fx, job.flashColor)

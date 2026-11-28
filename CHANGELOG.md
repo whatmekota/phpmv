@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+For playhound 2.2.8 and newer (plugin API 7), as before.
+
+- **Clip sound up to 200%.** The clip slider beside the music volume, **Clip sound** under Style, and a clip's own volume (the slider by the cut, **[** and **]**) now go to 200%, for clips too quiet to hear even at full. Past 100% the clips' sound goes through WebAudio (a media element's own volume stops at 100%), with a limiter on it, so a loud clip turned up bends instead of crackling; under 100% the page plays them as before. Exported videos mix them the same, through the same limiter. Measured: a clip at −18 LUFS exported at 200% came out at −12 LUFS with its peaks held under −1.8 dBFS. The timeline marks a clip turned up.
+- **Even out the clips' sound**, a switch under Clip sound. phpmv measures each clip over the bits of it the PMV uses (a rough LUFS: K-weighted, gated, the clip played unheard at 4×, so about a second for every 4 s of clip, two clips at a time) and brings each towards one level: quiet clips up, at most 4× (+12 dB), loud ones down, at most 12 dB. A clip that's near silence stays as it is, so it doesn't turn into hiss. Measurements are kept, so a reshuffle or reopening a project measures only new pieces. Your own volume for a clip still applies on top; the picked cut's bar shows what evening out gave its clip. Saved with the project; an export waits for the measuring, so every clip in the file is evened. Measured in playhound: two clips 20 dB apart came out of an export 12 dB apart.
+- Settings, projects and clip volumes saved before this version read as they were: Even out off, every volume where you left it.
+
 ## 0.8.0
 
 For playhound 2.2.8 and newer (plugin API 7). Exporting needs playhound's desktop app or a browser that records video.

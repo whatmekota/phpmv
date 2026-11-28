@@ -2,8 +2,10 @@ import type { FxPlay } from './fx'
 import type { Cut } from './planner'
 import type { MediaHandle } from './types'
 import type { Caption } from './captions'
+import type { ClipBus } from './bus'
+import { openClipBus } from './bus'
 import { MAX_DECKS } from './lanes'
-import { deckGains } from './mix'
+import { deckGains, MAX_CLIP } from './mix'
 import { rampAt } from './ramps'
 import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from './schedule'
 
@@ -28,8 +30,10 @@ import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from '.
  * (MediaHandles), a handful at most.
  *
  * The clips are silent unless Clip sound is up; then only the deck (or a
- * split screen's decks) on screen is heard (mix.ts). The export runs a
- * player of its own off the page and draws what view() says is on screen.
+ * split screen's decks) on screen is heard (mix.ts), at the decks' own
+ * volume, or through WebAudio (bus.ts) once a clip is to be heard above
+ * 100%. The export runs a player of its own off the page, its clip sound
+ * always through WebAudio, and draws what view() says is on screen.
  */
 
 /**
@@ -115,9 +119,9 @@ export interface Player {
   setRate: (rate: number) => void
   /** The sound's volume, 0-1, and mute. */
   setVolume: (volume: number, muted: boolean) => void
-  /** The clip on screen's own sound, 0-1 (0: the clips are silent, the default). */
+  /** The clip on screen's own sound, 0-2 (0: the clips are silent, the default; over 1 turns them up). */
   setClipSound: (level: number) => void
-  /** Each clip's own level by library id, 0-1 (0 muted); a clip not in it at full. */
+  /** Each clip's own level by library id, a factor (0 muted; over 1 turned up or evened out); a clip not in it at 1. */
   setClipLevels: (levels: ReadonlyMap<string, number>) => void
   /** The sound element, the decks and which of them are on screen now. */
   view: () => PlayerView
@@ -164,6 +168,14 @@ export function createPlayer(deps: PlayerDeps): Player {
       // Emptying a deck can report an error too: only a real clip counts.
       if (!deck.video || !el.getAttribute('src'))
         return
+      // Asked for with CORS for the clip mix (bus), from a site that won't
+      // give it: played without, its picture fine and its sound silent here.
+      if (bus && !deps.cors && el.crossOrigin !== null && !leaving) {
+        deps.log(`${deck.video}: its site won't let its sound be mixed, so it plays without it here`)
+        el.crossOrigin = null
+        el.src = el.getAttribute('src')!
+        return
+      }
       // Only a clip that can't be decoded or isn't a format this plays is
       // remembered as unplayable. A read that failed (the page going away
       // and taking the clip's link with it, a drive asleep) says nothing
@@ -192,6 +204,9 @@ export function createPlayer(deps: PlayerDeps): Player {
   let shownCut = -1
   let clipSound = 0
   let clipLevels: ReadonlyMap<string, number> = new Map()
+  /** The page's clip mix through WebAudio: made the first time a clip is to be heard above 100%, kept after. */
+  let bus: ClipBus | null = null
+  let busFailed = false
   /** The decks on screen (several for a split screen), each with the cut it shows. */
   const shownDecks = new Map<Deck, number>()
   /** The deck a crossfade is fading out, kept on its cut until it's gone. */
@@ -237,9 +252,9 @@ export function createPlayer(deps: PlayerDeps): Player {
     list.forEach((c, i) => byLane[Math.min(MAX_DECKS - 1, c.lane ?? i % 3)].push(i))
   }
 
-  /** Media from another origin loads with CORS in the export (deps.cors). */
+  /** Media from another origin loads with CORS in the export (deps.cors) and through the clip mix (its sound is silence to WebAudio otherwise). */
   function setSrc(el: HTMLMediaElement, url: string) {
-    if (deps.cors) {
+    if (deps.cors || (bus && el !== audio)) {
       const local = url.startsWith('blob:') || url.startsWith('data:') || (typeof location !== 'undefined' && url.startsWith(location.origin))
       el.crossOrigin = local ? null : 'anonymous'
     }
@@ -250,16 +265,31 @@ export function createPlayer(deps: PlayerDeps): Player {
   function mixClips(playing: boolean) {
     const own = decks.map(d => (d.video ? clipLevels.get(d.video) ?? 1 : 1))
     const g = deckGains(decks.length, [...shownDecks.keys()].map(d => decks.indexOf(d)), playing ? clipSound : 0, own)
+    // A deck's own volume stops at 100%: past it, the clips go through WebAudio from now on.
+    if (!deps.gain && !bus && !busFailed && g.some(x => x > 1.001)) {
+      try {
+        bus = openClipBus(decks.map(d => d.el))
+      }
+      catch (err) {
+        busFailed = true
+        deps.log('clip sound over 100% is not available here; held at 100%:', err)
+      }
+    }
     decks.forEach((d, i) => {
       if (deps.gain) {
         deps.gain(i, g[i])
         return
       }
+      if (bus) {
+        bus.set(i, g[i])
+        return
+      }
       const mute = g[i] <= 0
       if (d.el.muted !== mute)
         d.el.muted = mute
-      if (!mute && Math.abs(d.el.volume - g[i]) > 1e-3)
-        d.el.volume = g[i]
+      const v = Math.min(1, g[i])
+      if (!mute && Math.abs(d.el.volume - v) > 1e-3)
+        d.el.volume = v
     })
   }
 
@@ -619,6 +649,8 @@ export function createPlayer(deps: PlayerDeps): Player {
       startLoop()
       if (audio.ended)
         audio.currentTime = 0
+      if (bus && bus.ac.state !== 'running')
+        void bus.ac.resume().catch(() => {})
       await audio.play().catch((err) => {
         deps.log('audio would not play:', err)
         setNote('The sound would not play.')
@@ -645,7 +677,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       audio.muted = muted
     },
     setClipSound(level) {
-      clipSound = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
+      clipSound = Number.isFinite(level) ? Math.max(0, Math.min(MAX_CLIP, level)) : 0
       mixClips(!audio.paused && !audio.ended)
     },
     setClipLevels(levels) {
@@ -702,6 +734,8 @@ export function createPlayer(deps: PlayerDeps): Player {
       for (const o of opens.values())
         o.handle?.close()
       opens.clear()
+      bus?.close()
+      bus = null
       changeFns.clear()
       endFns.clear()
       box.remove()

@@ -14,6 +14,8 @@ import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
 import { filterPool, folders, looksLikePmv } from './pool'
 import { PRESETS } from './rules'
 import { estimateBytes } from './render'
+import { dbWords } from './loudness'
+import { MAX_CLIP } from './mix'
 import { clock } from './schedule'
 
 /**
@@ -129,6 +131,7 @@ const ICON = {
   clipOff: svg('<rect x="1.5" y="4" width="8" height="8" rx="1.5"/><path d="M11.5 6.3l3.2 3.4M14.7 6.3l-3.2 3.4"/>'),
   clipOffSm: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6l3.5 4M14.5 6L11 10"/>', 12),
   clipLow: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6a2.6 2.6 0 0 1 0 4"/>', 12),
+  clipHigh: svg('<path d="M2.5 6v4h2.5l3.5 3V3L5 6Z"/><path d="M11 6a2.6 2.6 0 0 1 0 4M12.8 4.2a5 5 0 0 1 0 7.6"/>', 12),
   save: svg('<path d="M3 2.5h7.5L13.5 5.5v8H3z"/><path d="M5.5 2.5v3h4.5v-3M5.5 13.5V9.5h5v4"/>'),
   script: svg('<path d="M4 1.5h5.5l3 3v10H4z"/><path d="M6 10.5l1.2-2.2 1.5 2.7 1.3-3.2"/>'),
   spark: svg('<path d="M8 1.5l1.5 4.6 4.7 1.5-4.7 1.5L8 13.8l-1.5-4.7L1.8 7.6l4.7-1.5z"/>', 16, true),
@@ -323,7 +326,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       clipSoundBefore = now
     set({ clipSound: now > 0 ? 0 : clipSoundBefore })
   }, 'phpmv-ghost')
-  const clipsVol = h('input', { 'type': 'range', 'class': 'phpmv-volume', 'min': '0', 'max': '100', 'step': '5', 'aria-label': 'Clip sound', 'title': 'The clips’ own sound under the music', 'oninput': () => app.setSettings({ clipSound: Number(clipsVol.value) / 100 }), 'onchange': () => set({ clipSound: Number(clipsVol.value) / 100 }) })
+  const clipsVol = h('input', { 'type': 'range', 'class': 'phpmv-volume', 'min': '0', 'max': '200', 'step': '5', 'aria-label': 'Clip sound', 'title': 'The clips’ own sound under the music, up to 200%', 'oninput': () => app.setSettings({ clipSound: Number(clipsVol.value) / 100 }), 'onchange': () => set({ clipSound: Number(clipsVol.value) / 100 }) })
   const transport = h('div', { class: 'phpmv-transport' },
     h('div', { class: 'phpmv-scrub' }, seek),
     h('div', { class: 'phpmv-bar' },
@@ -809,7 +812,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     // The clips' own sound under the music.
     const soundWords = (n: number) => (n === 0 ? 'Off' : `${n}%`)
     const clipVal = h('span', { class: 'phpmv-num phpmv-val' }, soundWords(Math.round(s.clipSound * 100)))
-    const clipRange = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(s.clipSound * 100)), 'class': 'phpmv-range', 'aria-label': 'Clip sound', 'oninput': () => {
+    const clipRange = h('input', { 'type': 'range', 'min': '0', 'max': '200', 'step': '5', 'value': String(Math.round(s.clipSound * 100)), 'class': 'phpmv-range', 'aria-label': 'Clip sound', 'oninput': () => {
       clipVal.textContent = soundWords(Number(clipRange.value))
     }, 'onchange': () => set({ clipSound: Number(clipRange.value) / 100 }) })
 
@@ -841,7 +844,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       h('div', { class: 'phpmv-sub' }, 'Pace'), cards, advanced,
       h('div', { class: 'phpmv-sub' }, 'Your device follows'), device, ...(strokesPart ? [strokesPart] : []),
       check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
-      field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default. Saved with the project, and it goes into an exported video. A clip with music of its own: pick its cut and press M to mute it, or turn it down with the slider by the cut.'),
+      field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default; past 100% it turns them up. Saved with the project, and it goes into an exported video. A clip with music of its own: pick its cut and press M to mute it, or turn it down with the slider by the cut.'),
+      check(s.evenClips, 'Even out the clips’ sound', v => set({ evenClips: v }), 'Quiet clips up and loud ones down, towards one level'),
+      h('p', { class: 'phpmv-hint' }, 'Each clip is measured over the bits the PMV uses (a few seconds a clip, the first time), then brought towards one level: quiet ones up, at most 4×, loud ones down. A clip that’s near silence stays as it is, and a clip’s own volume still applies on top.'),
       h('div', { class: 'phpmv-sub' }, 'Transitions at the cuts'), fxSeg, effects,
       check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes and shakes'),
       h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'),
@@ -882,7 +887,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
           keepFolds(stepStyle, buildStyle)
         } }, 'Reset all') : null),
       ...lv.slice(-30).reverse().map(([key, x]) => {
-        const del = h('button', { 'type': 'button', 'class': 'phpmv-chip-x', 'aria-label': 'Back to full', 'title': 'Back to full', 'onclick': () => {
+        const del = h('button', { 'type': 'button', 'class': 'phpmv-chip-x', 'aria-label': 'Back to 100%', 'title': 'Back to 100%', 'onclick': () => {
           app.resetClipLevels(key)
           keepFolds(stepStyle, buildStyle)
         } })
@@ -1287,6 +1292,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   let drawnLevels: unknown = null
   let drawnLikes: unknown = null
+  /** What evening out gave the picked cut's clip when its bar was drawn. */
+  let drawnEven: number | null = null
   /** The marks on each block: locked, its clip muted or turned down, a piece you like. */
   function drawFlags() {
     const shots = app.state().shots
@@ -1302,6 +1309,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         parts.push(['muted', ICON.clipOffSm])
       else if (own.level < 1)
         parts.push(['low', ICON.clipLow])
+      else if (own.level > 1)
+        parts.push(['high', ICON.clipHigh])
       if (app.liked(i))
         parts.push(['liked', ICON.likeSm])
       const key = parts.map(x => x[0]).join(' ')
@@ -1422,9 +1431,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const own = app.clipLevel(i)
     const soundOn = st.settings.clipSound > 0
     const heard = own.muted ? 0 : own.level
-    const levelVal = h('span', { class: 'phpmv-num phpmv-insp-level' }, own.muted ? 'Muted' : `${Math.round(own.level * 100)}%`)
-    const level = h('input', { 'type': 'range', 'class': 'phpmv-clip-level', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(heard * 100)), 'aria-label': 'This clip’s volume', 'title': 'This clip’s own volume, wherever it plays ([ ])', 'oninput': () => {
-      levelVal.textContent = `${level.value}%`
+    const even = app.evenGain(i)
+    const levelVal = h('span', { class: 'phpmv-num phpmv-insp-level', title: even === null ? '' : `Evened out: ${dbWords(even)}, on top of its own volume` }, own.muted ? 'Muted' : `${Math.round(own.level * 100)}%${even === null ? '' : ` · ${dbWords(even)}`}`)
+    const level = h('input', { 'type': 'range', 'class': 'phpmv-clip-level', 'min': '0', 'max': '200', 'step': '5', 'value': String(Math.round(heard * 100)), 'aria-label': 'This clip’s volume', 'title': 'This clip’s own volume, wherever it plays, up to 200% ([ ])', 'oninput': () => {
+      levelVal.textContent = `${level.value}%${even === null ? '' : ` · ${dbWords(even)}`}`
     }, 'onchange': () => void app.setClipLevel(i, { level: Number(level.value) / 100 }) })
     const mute = act(own.muted || heard === 0 ? ICON.clipOff : ICON.clip, own.muted ? 'Unmute this clip' : 'Mute this clip', `${own.muted ? 'Unmute' : 'Mute'} this clip’s own sound, wherever it plays (M)`, () => void app.setClipLevel(i, { muted: !own.muted }), own.muted, 'phpmv-mute')
     const sound = h('div', { class: `phpmv-insp-group phpmv-insp-sound${soundOn ? '' : ' phpmv-dim'}`, title: soundOn ? '' : 'Clip sound is off: turn up the clips next to the music volume to hear them' }, mute, level, levelVal)
@@ -1672,7 +1682,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     else if ((act === 'clipLouder' || act === 'clipQuieter') && st.selected >= 0) {
       const own = app.clipLevel(st.selected)
       const from = own.muted ? 0 : own.level
-      void app.setClipLevel(st.selected, { level: Math.max(0, Math.min(1, Math.round((from + (act === 'clipLouder' ? 0.1 : -0.1)) * 10) / 10)) })
+      void app.setClipLevel(st.selected, { level: Math.max(0, Math.min(MAX_CLIP, Math.round((from + (act === 'clipLouder' ? 0.1 : -0.1)) * 10) / 10)) })
     }
     else if (act === 'louder' || act === 'quieter')
       app.setVolume(app.volume().volume + (act === 'louder' ? 0.05 : -0.05))
@@ -1729,6 +1739,10 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       if (st.busy.progress !== null)
         status.append(h('div', { class: 'phpmv-progress' }, h('div', { style: `width:${Math.round(st.busy.progress * 100)}%` })))
     }
+    else if (st.evening) {
+      status.append(h('span', {}, `Evening out the clips’ sound: ${st.evening.done} of ${st.evening.total}`))
+      status.append(h('div', { class: 'phpmv-progress' }, h('div', { style: `width:${Math.round((st.evening.done / st.evening.total) * 100)}%` })))
+    }
     const key = `${st.settings.mode}|${st.song?.name}|${st.songLoaded}|${st.pmv}|${st.analysis ? st.analysis.duration : 0}|${st.beatsFrom}|${pickerOpen}`
     if (key !== sourceKey)
       buildSource()
@@ -1771,6 +1785,12 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       drawnLevels = app.clipLevels()
       drawnLikes = app.prefs()
       drawFlags()
+      drawInspector()
+    }
+    // Evening out measured the picked cut's clip: its bar says what it got.
+    const even = st.selected >= 0 ? app.evenGain(st.selected) : null
+    if (even !== drawnEven) {
+      drawnEven = even
       drawInspector()
     }
     if (drawnShots !== st.shots)

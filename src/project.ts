@@ -7,6 +7,7 @@ import type { BeatSource } from './scriptBeats'
 import { readCaptions } from './captions'
 import { FX_PRESETS, readTransitions } from './fx'
 import { inTurn } from './lanes'
+import { MAX_CLIP } from './mix'
 import { NO_FILTER } from './pool'
 import { PRESETS, presetOf, readRules } from './rules'
 
@@ -40,8 +41,10 @@ export interface Settings {
   spb: 0.5 | 1 | 2
   /** The beat grid as found, or at half or double (for a song heard an octave off). */
   tempo: 0.5 | 1 | 2
-  /** The clip on screen's own sound under the music, 0–1; 0 (off) by default. */
+  /** The clip on screen's own sound under the music, 0–2 (up to 200%); 0 (off) by default. */
   clipSound: number
+  /** Even out the clips' sound: each clip brought towards one loudness, measured over the stretches the PMV uses (loudness.ts). */
+  evenClips: boolean
   /** Make, the device on the music: now and then two quick strokes in the time of one, and some short ones, 0–1. */
   vary: number
   /** Make, the device on the music: its strokes' depth and where they start; null is as playhound's Motion settings have it. */
@@ -88,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = {
   spb: 1,
   tempo: 1,
   clipSound: 0,
+  evenClips: false,
   vary: 0,
   depth: null,
 }
@@ -154,7 +158,8 @@ export function readSettings(x: unknown): Settings {
     fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
     spb: o.spb === 0.5 || o.spb === 2 ? o.spb : 1,
     tempo: o.tempo === 0.5 || o.tempo === 2 ? o.tempo : 1,
-    clipSound: Math.round(Math.max(0, Math.min(1, num(o.clipSound, d.clipSound))) * 100) / 100,
+    clipSound: Math.round(Math.max(0, Math.min(MAX_CLIP, num(o.clipSound, d.clipSound))) * 100) / 100,
+    evenClips: o.evenClips === true,
     vary: Math.round(Math.max(0, Math.min(1, num(o.vary, d.vary))) * 100) / 100,
     depth: readDepth(o.depth),
   }

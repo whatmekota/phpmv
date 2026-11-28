@@ -24,7 +24,10 @@ import { assignLanes } from './lanes'
 import { createPlayer } from './player'
 import { startExport } from './exporter'
 import type { ClipLevel } from './mix'
-import { clipLevel, heardAt, readClipLevels } from './mix'
+import { clipLevel, heardAt, MAX_CLIP, readClipLevels } from './mix'
+import type { Measured } from './loudness'
+import { combineLoudness, evenGain, MEASURE_MAX_S, readMeasured, stretchKey, trimMeasured } from './loudness'
+import { createMeter } from './meter'
 import { varyActions } from './vary'
 import { fileBase, pickFormat, shiftActions } from './render'
 import { plan, repick, sourceSpan } from './planner'
@@ -50,6 +53,8 @@ import { targetsFor } from './targets'
 export const MAX_POOL = 400
 /** Clips remembered as unplayable (HLS, broken). */
 const MAX_UNPLAYABLE = 500
+/** Clip stretches whose loudness is kept (evening out), the newest. */
+const MAX_MEASURED = 4000
 const LABEL = 'Playing in phpmv'
 
 /** The video export, from its start until its file is saved or put away. */
@@ -107,6 +112,8 @@ export interface AppState {
   poolSize: number
   poolUsable: number
   export: ExportState | null
+  /** Evening out the clips' sound: measuring the stretches not measured yet, this many of so many. */
+  evening: { done: number, total: number } | null
 }
 
 export type App = ReturnType<typeof createApp>
@@ -167,6 +174,7 @@ export function createApp(ctx: PluginContext) {
     poolSize: 0,
     poolUsable: 0,
     export: null,
+    evening: null,
   }
   const listeners = new Set<() => void>()
   const changed = () => {
@@ -218,6 +226,15 @@ export function createApp(ctx: PluginContext) {
   let prefs: Prefs = NO_PREFS
   /** Each clip's own sound (its volume, muted), by fingerprint like the likes and bans. */
   let levels: Record<string, ClipLevel> = {}
+  /** How loud each stretch of a clip measured (loudness.ts), by stretchKey: kept, so a stretch is measured once. */
+  let measured: Record<string, Measured> = {}
+  /** Evening out: the gain each clip of the plan gets, by library id (1 left out), and the clips measured (some of them, at least). */
+  const evenGains = new Map<string, number>()
+  const evenKnown = new Set<string>()
+  /** Stretches that couldn't be measured this session (another site's, a clip that won't play): not tried again. */
+  const unmeasurable = new Set<string>()
+  let evenGen = 0
+  let evenRun: Promise<void> | null = null
   /** Undo for cut and caption edits (and reshuffles): what they changed, before. */
   interface Snapshot { shots: Cut[], cuts: Cut[], captions: Caption[], prefs: Prefs, settings?: Settings }
   const undos = createUndo<Snapshot>(30)
@@ -244,6 +261,7 @@ export function createApp(ctx: PluginContext) {
     applyClipSound()
     prefs = readPrefs(await ctx.storage.get('prefs'))
     levels = readClipLevels(await ctx.storage.get('clipLevels'))
+    measured = readMeasured(await ctx.storage.get('loudness'))
     const col = await ctx.storage.get<Record<string, number[]>>('colors')
     if (col && typeof col === 'object') {
       for (const [k, v] of Object.entries(col)) {
@@ -605,13 +623,18 @@ export function createApp(ctx: PluginContext) {
   }
 
   // ─── Each clip's own sound ───────────────────────────────────────────────
-  /** The levels by library id, for the clips whose fingerprint is known: what the player (and an export) mixes by. */
+  /**
+   * The levels by library id, what the player (and an export) mixes by: a
+   * clip's own volume (for those whose fingerprint is known), times what
+   * evening out gives it.
+   */
   function levelMap(): Map<string, number> {
     const out = new Map<string, number>()
-    for (const [id, key] of fps) {
-      const l = levels[key]
-      if (l)
-        out.set(id, heardAt(l))
+    for (const id of new Set([...fps.keys(), ...evenGains.keys()])) {
+      const key = fps.get(id)
+      const g = (key ? heardAt(levels[key]) : 1) * (evenGains.get(id) ?? 1)
+      if (g !== 1)
+        out.set(id, g)
     }
     return out
   }
@@ -631,6 +654,143 @@ export function createApp(ctx: PluginContext) {
     if (gen === keysGen && todo.length) {
       pushLevels()
       changed()
+    }
+  }
+
+  // ─── Evening out the clips' sound ─────────────────────────────────────────
+  /** The stretch of a planned cut's clip that is measured: from its start, up to MEASURE_MAX_S. */
+  function stretchOf(c: Cut) {
+    const secs = Math.max(0, Math.min(sourceSpan(c), MEASURE_MAX_S))
+    return { from: c.from, to: c.from + secs, secs }
+  }
+  /** Each clip's gain from what's measured of its stretches in the plan (none with the switch off). */
+  function applyEven() {
+    evenGains.clear()
+    evenKnown.clear()
+    if (st.settings.evenClips) {
+      const parts = new Map<string, { lufs: number | null, secs: number }[]>()
+      for (const c of st.shots) {
+        const fp = fps.get(c.video)
+        const x = stretchOf(c)
+        const m = fp ? measured[stretchKey(fp, x.from, x.to)] : undefined
+        if (!m)
+          continue
+        const list = parts.get(c.video) ?? []
+        list.push({ lufs: m.l, secs: x.secs })
+        parts.set(c.video, list)
+      }
+      for (const [video, list] of parts) {
+        evenKnown.add(video)
+        const g = evenGain(combineLoudness(list))
+        if (g !== 1)
+          evenGains.set(video, g)
+      }
+    }
+    pushLevels()
+  }
+  /**
+   * Even out the clips' sound: measure the plan's stretches not measured
+   * yet (two clips at a time, unheard, in about a quarter of their length),
+   * the gains following as they come in. Only with the switch on and Clip
+   * sound up; a newer call takes over from one still going.
+   */
+  async function evenOut(): Promise<void> {
+    const gen = ++evenGen
+    if (!st.settings.evenClips || !(st.settings.clipSound > 0) || !st.shots.length) {
+      st.evening = null
+      applyEven()
+      return
+    }
+    const run = (async () => {
+      // Measurements are kept by the videos' fingerprints.
+      const videos = [...new Set(st.shots.map(c => c.video))].filter(v => !unplayable.has(v))
+      await eachLimit(videos, 6, async (v) => {
+        await keyFor(v)
+      })
+      if (gen !== evenGen)
+        return
+      applyEven()
+      const todo = new Map<string, { from: number, to: number, key: string }[]>()
+      for (const c of st.shots) {
+        const fp = fps.get(c.video)
+        // A muted clip isn't heard: nothing to even out.
+        if (!fp || unplayable.has(c.video) || heardAt(levels[fp]) === 0)
+          continue
+        const x = stretchOf(c)
+        const key = stretchKey(fp, x.from, x.to)
+        if (x.secs < 0.2 || measured[key] || unmeasurable.has(key))
+          continue
+        const list = todo.get(c.video) ?? []
+        if (!list.some(y => y.key === key))
+          list.push({ from: x.from, to: x.to, key })
+        todo.set(c.video, list)
+      }
+      const total = [...todo.values()].reduce((n, l) => n + l.length, 0)
+      if (!total) {
+        st.evening = null
+        changed()
+        return
+      }
+      st.evening = { done: 0, total }
+      changed()
+      const meter = createMeter((...a) => ctx.log(...a))
+      try {
+        await eachLimit([...todo], 2, async ([video, list]) => {
+          if (gen !== evenGen)
+            return
+          const h = await ctx.library.open(video).catch(() => null)
+          try {
+            for (const x of list) {
+              if (gen !== evenGen)
+                return
+              const l = h && h.kind !== 'hls' ? await meter.measure(h.url, x.from, x.to) : undefined
+              if (l === undefined)
+                unmeasurable.add(x.key)
+              else
+                measured[x.key] = { l, at: Date.now() }
+              if (gen === evenGen && st.evening) {
+                st.evening = { ...st.evening, done: st.evening.done + 1 }
+                applyEven()
+                changed()
+              }
+            }
+          }
+          finally {
+            h?.close()
+          }
+        })
+      }
+      finally {
+        meter.close()
+      }
+      measured = trimMeasured(measured, MAX_MEASURED)
+      void ctx.storage.set('loudness', measured).catch(() => {})
+      if (gen === evenGen) {
+        st.evening = null
+        applyEven()
+        changed()
+      }
+    })()
+    evenRun = run
+    try {
+      await run
+    }
+    finally {
+      if (evenRun === run)
+        evenRun = null
+    }
+  }
+  /** Evening out done for the plan as it is (an export mixes the gains as they are when it starts). */
+  async function evenDone() {
+    if (!st.settings.evenClips || !(st.settings.clipSound > 0))
+      return
+    if (!evenRun)
+      await evenOut()
+    while (evenRun) {
+      const r = evenRun
+      await r
+      if (evenRun === r)
+        break
     }
   }
 
@@ -738,6 +898,7 @@ export function createApp(ctx: PluginContext) {
     player.setCuts(st.cuts)
     pushLevels()
     void planKeys()
+    void evenOut()
     scheduleTransitions()
     showCaptions()
     if (ext?.active && st.settings.device === 'clips')
@@ -1030,6 +1191,8 @@ export function createApp(ctx: PluginContext) {
       st.settings = readSettings({ ...st.settings, ...patch })
       saveSettings()
       applyClipSound()
+      if (st.settings.evenClips !== before.evenClips || (st.settings.clipSound > 0) !== (before.clipSound > 0))
+        void evenOut()
       if (patch.fill !== undefined)
         player.setFill(st.settings.fill)
       // A new mode means another song: what was planned no longer plays.
@@ -1286,6 +1449,8 @@ export function createApp(ctx: PluginContext) {
       catch (err) {
         ctx.log('no device script for the export:', err)
       }
+      // Evening out the clips' sound: every clip measured first, so the file has them all evened.
+      await evenDone().catch(err => ctx.log('evening out before the export:', err))
       // Cancelled (or put away) while getting ready.
       if (!st.export) {
         release()
@@ -1651,24 +1816,33 @@ export function createApp(ctx: PluginContext) {
         return
       const key = await keyFor(c.video)
       const was = levels[key] ?? { level: 1 }
-      let level = Math.round(Math.max(0, Math.min(1, patch.level ?? was.level)) * 100) / 100
+      let level = Math.round(Math.max(0, Math.min(MAX_CLIP, patch.level ?? was.level)) * 100) / 100
       let muted = patch.muted ?? was.muted ?? false
       if (patch.level !== undefined && level > 0)
         muted = false
       if (patch.muted === false && level <= 0)
         level = 1
       const next = { ...levels }
-      if (level >= 1 && !muted)
+      if (level === 1 && !muted)
         delete next[key]
       else
         next[key] = { level, ...(muted ? { muted } : {}), title: titles.get(c.video) ?? c.video }
+      const unmuted = heardAt(levels[key]) === 0 && heardAt(next[key]) > 0
       levels = next
       void ctx.storage.set('clipLevels', levels).catch(() => {})
       pushLevels()
+      // A muted clip isn't measured: it is once it's heard again.
+      if (unmuted && st.settings.evenClips)
+        void evenOut()
       changed()
     },
     /** Every clip whose sound was set, to look over. */
     clipLevels: () => levels,
+    /** What evening out gives the planned cut i's clip (a factor), or null when it isn't evened (off, or not measured yet). */
+    evenGain(i: number): number | null {
+      const c = st.shots[i]
+      return c && evenKnown.has(c.video) ? evenGains.get(c.video) ?? 1 : null
+    },
     /** Back to full and unmuted: one clip (by its key in clipLevels) or every one. */
     resetClipLevels(key?: string) {
       const next = { ...levels }
@@ -1677,6 +1851,8 @@ export function createApp(ctx: PluginContext) {
       levels = key ? next : {}
       void ctx.storage.set('clipLevels', levels).catch(() => {})
       pushLevels()
+      if (st.settings.evenClips)
+        void evenOut()
       changed()
     },
     removePref(kind: 'likes' | 'bans', index: number) {
@@ -1728,6 +1904,8 @@ export function createApp(ctx: PluginContext) {
     },
 
     destroy() {
+      // A measuring run still going stops at its next clip.
+      evenGen++
       exportRun?.cancel()
       exportRun = null
       exportFile = null
