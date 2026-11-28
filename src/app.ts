@@ -58,7 +58,8 @@ export const MAX_POOL = 400
 const MAX_UNPLAYABLE = 500
 /** Clip stretches whose loudness is kept (evening out), the newest. */
 const MAX_MEASURED = 4000
-const LABEL = 'Playing in phpmv'
+/** What playhound calls where the PMV plays: "Playing in PMV maker". */
+const LABEL = 'PMV maker'
 
 /** The video export, from its start until its file is saved or put away. */
 export interface ExportState {
