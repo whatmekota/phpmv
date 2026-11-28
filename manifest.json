@@ -1,7 +1,7 @@
 {
   "id": "phpmv",
   "name": "PMV maker",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "PMVs from your own scripted library: clips cut on the song's beats, each one stroking at its tempo, with your device following.",
   "icon": "icon.svg",
   "author": "whatmekota",
