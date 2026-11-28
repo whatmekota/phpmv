@@ -9,7 +9,7 @@ import type { Prefs } from './taste'
 import type { Caption } from './captions'
 import type { ExternalCommand, ExternalPlayback, LibraryClip, LibraryClipList, LibraryScript, LibraryVideo, MediaHandle, MusicAnalysis, PluginContext } from './types'
 import type { PartSpan, Pin, Zone } from './steer'
-import type { Cue, FxPlay } from './fx'
+import type { BeatHit, Cue, FxPlay } from './fx'
 import type { ExportRun } from './exporter'
 import type { ExportFormat, ExportFps, ExportSize } from './render'
 import { createPlayWatch, createTrophies, emptyFeats, FULL_PLAY, madeKey, readFeats } from './achievements'
@@ -20,7 +20,7 @@ import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack 
 import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops, dropIfEmpty } from './captions'
 import { createUndo } from './undo'
 import { scaleTempo, strokeBand, strokeRate } from './tempo'
-import { scheduleFx } from './fx'
+import { beatFx, beatHits, scheduleFx } from './fx'
 import { assignLanes } from './lanes'
 import { createPlayer } from './player'
 import { startExport } from './exporter'
@@ -80,6 +80,13 @@ export interface ExportState {
   savedVideo?: boolean
   savedScript?: boolean
   error?: string
+  /** Fast (drawn frame by frame) or in real time; how many times faster than real time; why real time; what it's doing while opening. */
+  mode?: 'fast' | 'realtime' | null
+  speed?: number
+  why?: string
+  step?: string
+  /** Done: how long it took, seconds. */
+  took?: number
 }
 
 export interface Busy {
@@ -336,6 +343,7 @@ export function createApp(ctx: PluginContext) {
     log: (...a) => ctx.log(...a),
   })
   player.setFill(st.settings.fill)
+  player.setPicture({ frame: st.settings.frame })
   player.onChange(() => changed())
   void ctx.storage.get<{ volume?: unknown, muted?: unknown }>('volume').then((v) => {
     if (v && typeof v === 'object') {
@@ -948,8 +956,9 @@ export function createApp(ctx: PluginContext) {
     // A pool of short clips: no cut longer than most of them, nor a deck's run in flash cuts.
     const cap = fromClips ? st.clipCapS : null
     const rr = cap ? { ...r, deckBars: Math.max(1, Math.min(r.deckBars, Math.floor(cap / (4 * beat)))) } : r
-    // Split screen when the pool's clips are portrait.
-    const panels = panelsFor(r.split, clips.filter(c => c.portrait).length, clips.length)
+    // Split screen when the pool's clips are the other shape: portrait ones side by side, or landscape ones stacked in a portrait frame.
+    const tall = s.frame === 'portrait'
+    const panels = panelsFor(r.split, clips.filter(c => (tall ? !c.portrait : c.portrait)).length, clips.length)
     // The cuts by the music (busier or calmer where the parts and painted stretches say), then onto the drops and the device's stroke bottoms.
     const facts = songFacts(a)
     spans = partSpans(facts)
@@ -1001,6 +1010,7 @@ export function createApp(ctx: PluginContext) {
     // Split screen: the panels together, and the next cut's, all different videos.
     const panels = slots.reduce((m, x) => Math.max(m, x.panels ?? 1), 1)
     return {
+      panelShape: st.settings.frame === 'portrait' ? 'landscape' as const : 'portrait' as const,
       slots,
       targets,
       clips,
@@ -1089,6 +1099,8 @@ export function createApp(ctx: PluginContext) {
         downbeat: a && downs ? onDownbeat(a.beats, downs, c.start) : c.bars >= 1,
         afterBreak: !!prev && prev.bars === 0 && c.bars > 0,
         flash: slot?.flash ?? shot?.lane !== undefined,
+        len: c.end - c.start,
+        prevLen: prev ? c.start - prev.start : undefined,
       }
     })
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -1097,7 +1109,15 @@ export function createApp(ctx: PluginContext) {
     fxPlan = scheduleFx(cues, t, st.seed, reduced)
     flashColor = t.flashColor === 'accent' ? accent : '#fff'
     player.setFx(fxPlan, flashColor)
+    // The beat effects, on every beat, and the camera moves (none when the system asks for less motion).
+    beatPlan = beatFx(t, reduced)
+    hitPlan = a && beatPlan.length ? beatHits(a.beats, a.energy, a.strength, downs ?? undefined, t.followMusic) : []
+    cameraPlan = st.settings.camera.on && !reduced ? st.settings.camera.strength : 0
+    player.setPicture({ beat: beatPlan, hits: hitPlan, camera: cameraPlan, frame: st.settings.frame, fill: st.settings.fill })
   }
+  let beatPlan: FxPlay[] = []
+  let hitPlan: BeatHit[] = []
+  let cameraPlan = 0
   /** Whether t is nearer a downbeat than any other beat, within 0.4 of a beat. */
   function onDownbeat(beats: readonly number[], downs: ReadonlySet<number>, t: number): boolean {
     let lo = 0
@@ -1359,9 +1379,16 @@ export function createApp(ctx: PluginContext) {
         player.unload()
         void loadPlayer().catch(() => {})
       }
-      if (patch.fx) {
+      if (patch.fx || patch.camera || patch.frame) {
         scheduleTransitions()
         showCaptions()
+      }
+      // Split screen depends on the frame's shape (portrait clips side by side, landscape ones stacked): plan again.
+      if (st.settings.frame !== before.frame && st.shots.length && st.settings.rules.split !== 'off') {
+        settingsBefore = before
+        void makePlan(st.seed, 'Frame').then(() => {
+          settingsBefore = undefined
+        })
       }
       if (st.settings.spb !== before.spb || st.settings.tempo !== before.tempo) {
         applyTempo()
@@ -1564,7 +1591,7 @@ export function createApp(ctx: PluginContext) {
     exportCanvas: () => exportRun?.canvas ?? null,
 
     /** Record the PMV to a video file, in real time. Its device script is kept to save beside it. */
-    async startExport(size: ExportSize, fps: ExportFps) {
+    async startExport(size: ExportSize, fps: ExportFps, realtime = false) {
       // One at a time: st.export is there from the first click until it's put away.
       if (exportRun || st.export || !st.cuts.length || st.busy)
         return
@@ -1637,13 +1664,19 @@ export function createApp(ctx: PluginContext) {
           format,
           font: getComputedStyle(document.body).fontFamily || 'sans-serif',
           accent: css.getPropertyValue('--accent').trim() || '#e0559a',
+          camera: cameraPlan,
+          beat: beatPlan,
+          hits: hitPlan,
+          song: st.settings.mode === 'make' ? songFile ?? undefined : undefined,
+          fast: !realtime,
         }, {
           open: id => ctx.library.open(id),
           log: (...a) => ctx.log(...a),
+          title: id => titles.get(id) ?? id,
           onProgress(p) {
             if (!st.export || exportRun !== run)
               return
-            st.export = { ...st.export, phase: p.phase, time: p.time }
+            st.export = { ...st.export, phase: p.phase, time: p.time, mode: p.mode, speed: p.speed, why: p.why, step: p.step }
             changed()
           },
         })
@@ -1663,8 +1696,8 @@ export function createApp(ctx: PluginContext) {
           return
         }
         exportFile = { blob: r.blob, offsetMs: r.offsetMs, actions }
-        st.export = { ...st.export!, phase: 'done', time: duration, bytes: r.blob.size, lateS: r.lateS, skipped: r.skipped.map(id => titles.get(id) ?? id) }
-        ctx.log(`exported ${format.mime} (${r.mime}), ${r.blob.size} bytes; the song starts ${r.offsetMs} ms in; ${r.lateS.toFixed(2)} s late`)
+        st.export = { ...st.export!, phase: 'done', time: duration, bytes: r.blob.size, lateS: r.lateS, skipped: r.skipped.map(id => titles.get(id) ?? id), mode: r.fast ? 'fast' : 'realtime', why: r.why, took: r.took }
+        ctx.log(`exported ${format.mime} (${r.mime}), ${r.blob.size} bytes ${r.fast ? 'the fast way' : `in real time${r.why ? ` (${r.why})` : ''}`} in ${r.took.toFixed(1)} s; the song starts ${r.offsetMs} ms in; ${r.lateS.toFixed(2)} s late`)
         ctx.ui.toast('Your PMV video is ready to save', { tone: 'success' })
       }
       catch (err) {

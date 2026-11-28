@@ -1,5 +1,4 @@
 import type { Caption } from './captions'
-import type { FxPlay } from './fx'
 import type { Cut } from './planner'
 import type { Action } from './strokes'
 import { cutIndexAt, sourceTimeAt } from './schedule'
@@ -7,18 +6,37 @@ import { cutIndexAt, sourceTimeAt } from './schedule'
 /**
  * The export, the pure part: what the video file is (format, size, bitrate),
  * what is on screen at a moment of the song, where a clip's picture goes in
- * the frame, and how the transitions and caption entrances look at a given
- * moment, the same as the page's Web Animations play them. The exporter
- * (exporter.ts) draws with these onto a canvas and records it.
+ * the frame, and how the caption entrances look at a given moment, the
+ * same as the page animates them. The transitions are look.ts. The exporter
+ * (exporter.ts) draws with these and records it.
  */
 
-export type ExportSize = '720p' | '1080p'
+/** Landscape (16:9) or portrait (9:16): 720 × 1280 and 1080 × 1920 stand up. */
+export type ExportSize = '720p' | '1080p' | '720x1280' | '1080x1920'
 export type ExportFps = 30 | 60
 
 export const EXPORT_SIZES: Record<ExportSize, { width: number, height: number }> = {
   '720p': { width: 1280, height: 720 },
   '1080p': { width: 1920, height: 1080 },
+  '720x1280': { width: 720, height: 1280 },
+  '1080x1920': { width: 1080, height: 1920 },
 }
+
+/** The frame's shape: landscape or portrait. */
+export type Frame = 'landscape' | 'portrait'
+
+/** The sizes for a frame, smaller first. */
+export function sizesFor(frame: Frame): ExportSize[] {
+  return frame === 'portrait' ? ['720x1280', '1080x1920'] : ['720p', '1080p']
+}
+
+/** "720p", "1080 × 1920". */
+export function sizeLabel(size: ExportSize): string {
+  return size.includes('x') ? size.replace('x', ' × ') : size
+}
+
+/** Whether a size stands up. */
+export const isTall = (size: ExportSize) => EXPORT_SIZES[size].height > EXPORT_SIZES[size].width
 
 export interface ExportFormat {
   /** For MediaRecorder. */
@@ -28,10 +46,12 @@ export interface ExportFormat {
   label: string
 }
 
-/** H.264 High profile at the level the size and frame rate need. */
+/** H.264 High profile at the level the size and frame rate need (a portrait size has as many pixels as its landscape one). */
 const AVC: Record<ExportSize, Record<ExportFps, string>> = {
   '720p': { 30: 'avc1.64001F', 60: 'avc1.640020' },
   '1080p': { 30: 'avc1.640028', 60: 'avc1.64002A' },
+  '720x1280': { 30: 'avc1.64001F', 60: 'avc1.640020' },
+  '1080x1920': { 30: 'avc1.640028', 60: 'avc1.64002A' },
 }
 
 /** The formats to try, best first: MP4 (H.264 and AAC) plays everywhere; WebM where MP4 can't be recorded. */
@@ -64,7 +84,7 @@ export function pickFormat(supported: ((mime: string) => boolean) | null, size: 
 
 /** The picture's bitrate, bits a second: plenty for fast cuts, without a 5-minute PMV running to gigabytes. */
 export function videoBitrate(size: ExportSize, fps: ExportFps): number {
-  const base = size === '1080p' ? 8_000_000 : 4_000_000
+  const base = size === '1080p' || size === '1080x1920' ? 8_000_000 : 4_000_000
   return fps === 60 ? base * 1.5 : base
 }
 export const AUDIO_BITRATE = 192_000
@@ -230,10 +250,24 @@ export function onScreen(cuts: readonly Cut[], t: number): OnScreen[] {
 
 export interface Rect { x: number, y: number, w: number, h: number }
 
-/** A split screen's panel: its share of the frame's width, as the page lays them out. */
+/**
+ * A split screen's panel, as the page lays them out: side by side in a
+ * landscape frame, stacked top to bottom in a portrait one.
+ */
 export function panelRect(width: number, height: number, panel: number, panels: number): Rect {
   const n = Math.max(1, panels)
-  return { x: (Math.max(0, Math.min(n - 1, panel)) / n) * width, y: 0, w: width / n, h: height }
+  const k = Math.max(0, Math.min(n - 1, panel))
+  if (height > width)
+    return { x: 0, y: (k / n) * height, w: width, h: height / n }
+  return { x: (k / n) * width, y: 0, w: width / n, h: height }
+}
+
+/**
+ * Whether a clip fills its box (cropped) or shows whole: Fill the frame, a
+ * split screen's panel, and a portrait clip in a portrait frame always fill.
+ */
+export function coverFor(fill: boolean, split: boolean, tallFrame: boolean, tallClip: boolean): boolean {
+  return fill || split || (tallFrame && tallClip)
 }
 
 /**
@@ -256,7 +290,7 @@ export function fitRect(vw: number, vh: number, box: Rect, cover: boolean): { sx
   return { sx: 0, sy: 0, sw: vw, sh: vh, dx: box.x + (box.w - dw) / 2, dy: box.y + (box.h - dh) / 2, dw, dh }
 }
 
-// ─── Transitions ───────────────────────────────────────────────────────────
+// ─── Easing ────────────────────────────────────────────────────────────────
 
 /** CSS's ease-out, cubic-bezier(0, 0, 0.58, 1), at progress p (0–1). */
 export function easeOut(p: number): number {
@@ -293,80 +327,6 @@ function keyframesAt(offsets: readonly number[], values: readonly number[], p: n
 /** Linear keyframes at even offsets, at progress p. */
 function keyframes(values: readonly number[], p: number): number {
   return keyframesAt(values.map((_, i) => i / (values.length - 1)), values, p)
-}
-
-/**
- * How the picture looks a moment into its cut's transitions. Lengths are CSS
- * px of a picture 1000 px wide: scale them to the frame.
- */
-export interface Look {
-  /** Zoom about the centre. */
-  scale: number
-  dx: number
-  dy: number
-  /** Blur radius. */
-  blur: number
-  /** RGB split: the red and cyan shadows' offset, and how strong they are (0–1). */
-  rgb: number
-  rgbAlpha: number
-  /** The flash colour over the picture, 0–1. */
-  flash: number
-  /** The new picture's opacity in a crossfade (1: none, or over). */
-  fade: number
-}
-
-export const PLAIN: Look = { scale: 1, dx: 0, dy: 0, blur: 0, rgb: 0, rgbAlpha: 0, flash: 0, fade: 1 }
-
-/**
- * The transitions' look `ms` after the cut showed. Mirrors player.playFx:
- * each effect animates transform, filter or the flash layer's opacity, and
- * where two animate the same one at once the later in the list wins, as
- * with Web Animations. `fade` only counts when there is a picture to fade
- * from (not in a split screen).
- */
-export function fxLook(list: readonly FxPlay[], ms: number, canFade = true): Look {
-  const look = { ...PLAIN }
-  for (const f of list) {
-    if (ms < 0 || ms >= f.ms)
-      continue
-    const p = ms / f.ms
-    const s = f.strength
-    const e = easeOut(p)
-    if (f.kind === 'flash') {
-      look.flash = 0.85 * s * (1 - e)
-    }
-    else if (f.kind === 'strobe') {
-      look.flash = keyframesAt([0, 0.25, 0.5, 1], [0.8 * s, 0, 0.8 * s, 0], p)
-    }
-    else if (f.kind === 'zoom') {
-      look.scale = 1 + 0.18 * s * (1 - e)
-      look.dx = 0
-      look.dy = 0
-    }
-    else if (f.kind === 'shake') {
-      const x = 14 * s
-      look.scale = 1
-      look.dx = keyframes([x, -x, x / 2, 0], p)
-      look.dy = keyframes([-x / 2, x / 3, 0, 0], p)
-    }
-    else if (f.kind === 'rgb') {
-      look.rgb = Math.round(10 * s) * (1 - e)
-      look.rgbAlpha = 1 - e
-      look.blur = 0
-    }
-    else if (f.kind === 'blur') {
-      look.blur = 10 * s * (1 - e)
-      look.rgb = 0
-      look.rgbAlpha = 0
-      look.scale = 1
-      look.dx = -24 * s * (1 - e)
-      look.dy = 0
-    }
-    else if (f.kind === 'fade' && canFade) {
-      look.fade = p
-    }
-  }
-  return look
 }
 
 // ─── Captions ──────────────────────────────────────────────────────────────

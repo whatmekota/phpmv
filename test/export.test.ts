@@ -1,7 +1,7 @@
 import type { Cut } from '../src/planner.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { captionLook, estimateBytes, fileBase, fitRect, fxLook, onScreen, panelRect, pickFormat, shiftActions, wrapWords } from '../src/render.ts'
+import { avcCodecs, captionLook, coverFor, EXPORT_SIZES, estimateBytes, fileBase, fitRect, isTall, onScreen, panelRect, pickFormat, shiftActions, sizesFor, wrapWords } from '../src/render.ts'
 
 const cut = (start: number, end: number, video: string, from: number, rate = 1, extra: Partial<Cut> = {}): Cut =>
   ({ start, end, video, from, rate, bars: 1, ratio: 1, spm: 120, error: 0, ...extra })
@@ -92,28 +92,37 @@ describe('export: the picture', () => {
     near(fill.sy, (1920 - 607.5) / 2)
   })
 
-  it('lays split-screen panels side by side', () => {
+  it('lays split-screen panels side by side, or stacked in a portrait frame', () => {
     assert.deepEqual(panelRect(1920, 1080, 2, 3), { x: 1280, y: 0, w: 640, h: 1080 })
     assert.deepEqual(panelRect(1280, 720, 0, 1), { x: 0, y: 0, w: 1280, h: 720 })
+    // Portrait: top to bottom. Three landscape clips stacked in 1080 × 1920 are each 1080 × 640, nearly 16:9.
+    assert.deepEqual(panelRect(1080, 1920, 1, 3), { x: 0, y: 640, w: 1080, h: 640 })
+    assert.deepEqual(panelRect(720, 1280, 1, 2), { x: 0, y: 640, w: 720, h: 640 })
   })
 
-  it('plays the transitions as the page does', () => {
-    const flash = fxLook([{ kind: 'flash', strength: 1, ms: 100 }], 0)
-    near(flash.flash, 0.85)
-    assert.equal(fxLook([{ kind: 'flash', strength: 1, ms: 100 }], 100).flash, 0)
-    // A strobe flashes twice: off at a quarter, back on at half.
-    const strobe = [{ kind: 'strobe' as const, strength: 1, ms: 120 }]
-    near(fxLook(strobe, 30).flash, 0)
-    near(fxLook(strobe, 60).flash, 0.8)
-    // Zoom and shake together: the shake (later) moves the picture while it lasts, then the zoom's end shows.
-    const both = [{ kind: 'zoom' as const, strength: 1, ms: 220 }, { kind: 'shake' as const, strength: 1, ms: 180 }]
-    assert.equal(fxLook(both, 10).scale, 1)
-    assert.ok(fxLook(both, 10).dx > 0)
-    assert.ok(fxLook(both, 200).scale > 1)
-    assert.equal(fxLook(both, 200).dx, 0)
-    // A crossfade only where there is a picture to fade from.
-    near(fxLook([{ kind: 'fade', strength: 1, ms: 100 }], 25).fade, 0.25)
-    assert.equal(fxLook([{ kind: 'fade', strength: 1, ms: 100 }], 25, false).fade, 1)
+  it('has portrait sizes, at the H.264 level their pixels need', () => {
+    assert.deepEqual(EXPORT_SIZES['1080x1920'], { width: 1080, height: 1920 })
+    assert.deepEqual(EXPORT_SIZES['720x1280'], { width: 720, height: 1280 })
+    assert.deepEqual(sizesFor('portrait'), ['720x1280', '1080x1920'])
+    assert.deepEqual(sizesFor('landscape'), ['720p', '1080p'])
+    assert.ok(isTall('1080x1920') && !isTall('1080p'))
+    assert.deepEqual(avcCodecs('1080x1920', 30), avcCodecs('1080p', 30))
+    assert.equal(estimateBytes(60, '1080x1920', 30), estimateBytes(60, '1080p', 30))
+  })
+
+  it('fills a portrait frame with portrait clips, and crops landscape ones only with Fill the frame', () => {
+    // A portrait clip in a portrait frame fills it even with Fill the frame off.
+    assert.equal(coverFor(false, false, true, true), true)
+    assert.equal(coverFor(false, false, true, false), false)
+    // In a landscape frame, as before: whole unless filling or a split screen's panel.
+    assert.equal(coverFor(false, false, false, true), false)
+    assert.equal(coverFor(false, true, false, true), true)
+    assert.equal(coverFor(true, false, true, false), true)
+    // A landscape clip cropped to the middle of 1080 × 1920: a centred band, 31.6% of its width.
+    const f = fitRect(1920, 1080, { x: 0, y: 0, w: 1080, h: 1920 }, true)
+    near(f.sw, 607.5)
+    near(f.sx, (1920 - 607.5) / 2)
+    near(f.sh, 1080)
   })
 
   it('brings captions in as the page does', () => {

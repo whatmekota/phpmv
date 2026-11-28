@@ -7,13 +7,14 @@ import { DEFAULT_DEPTH } from './project'
 import type { Pace, PresetId, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import type { LibraryVideo } from './types'
-import type { ExportFps, ExportSize } from './render'
+import type { ExportFps, ExportSize, Frame } from './render'
 import { nearestBeat } from './captions'
 import { cutCounts, cutNumber, energyBins, keyAction, localBpm, neighbourShot, planSummary, poolAdvice, songFacts, summaryWords, whyWords } from './facts'
-import { FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
+import { FX_HINTS, FX_KINDS, FX_NAMES, FX_PRESETS, fxPresetOf } from './fx'
+import { speedLabel } from './offline'
 import { filterPool, folders, looksLikePmv } from './pool'
 import { PRESETS } from './rules'
-import { estimateBytes } from './render'
+import { estimateBytes, sizeLabel, sizesFor } from './render'
 import { dbWords } from './loudness'
 import { MAX_CLIP } from './mix'
 import { clock } from './schedule'
@@ -439,7 +440,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     app.setSettings(patch)
     if (patch.pool)
       buildClips()
-    if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill !== undefined || patch.clipSound !== undefined || patch.vary !== undefined || patch.depth !== undefined || patch.density !== undefined || patch.parts)
+    if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill !== undefined || patch.frame || patch.camera || patch.clipSound !== undefined || patch.vary !== undefined || patch.depth !== undefined || patch.density !== undefined || patch.parts)
       keepFolds(stepStyle, buildStyle)
     if (patch.beats !== undefined || patch.skip !== undefined || patch.spb !== undefined || patch.tempo !== undefined)
       buildSource()
@@ -828,16 +829,18 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       const strength = h('input', { 'type': 'range', 'min': '0', 'max': '100', 'step': '5', 'value': String(Math.round(f.strength * 100)), 'class': 'phpmv-range', 'aria-label': `${FX_NAMES[k]} strength`, 'oninput': () => {
         strengthVal.textContent = `${strength.value}%`
       }, 'onchange': () => setOne(k, { strength: Number(strength.value) / 100 }) })
-      const ms = h('input', { 'type': 'number', 'min': '50', 'max': '400', 'step': '10', 'value': String(f.ms), 'class': 'phpmv-input phpmv-ms', 'aria-label': `${FX_NAMES[k]} length, ms`, 'onchange': () => setOne(k, { ms: Number(ms.value) || 150 }) })
-      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v })),
+      const ms = h('input', { 'type': 'number', 'min': '50', 'max': '800', 'step': '10', 'value': String(f.ms), 'class': 'phpmv-input phpmv-ms', 'aria-label': `${FX_NAMES[k]} length, ms`, 'onchange': () => setOne(k, { ms: Number(ms.value) || 150 }) })
+      return h('div', { class: 'phpmv-fx' }, check(f.on, FX_NAMES[k], v => setOne(k, { on: v }), FX_HINTS[k]),
         h('div', { class: f.on ? 'phpmv-fx-set' : 'phpmv-fx-set phpmv-fx-off' },
           h('label', { class: 'phpmv-fx-part phpmv-fx-strength', title: 'How strong the effect is' }, h('span', { class: 'phpmv-label' }, 'Strength'), strength, strengthVal),
-          h('label', { class: 'phpmv-fx-part', title: 'How long the effect lasts, 50 to 400 ms' }, h('span', { class: 'phpmv-label' }, 'Length'), ms, h('span', { class: 'phpmv-label' }, 'ms'))))
+          h('label', { class: 'phpmv-fx-part', title: 'How long the effect lasts, 50 to 800 ms' }, h('span', { class: 'phpmv-label' }, 'Length'), ms, h('span', { class: 'phpmv-label' }, 'ms'))))
     })
     const fxSeg = segmented<FxPresetId | 'custom'>(fxPreset, [
       { value: 'none', label: 'None' },
       { value: 'subtle', label: 'Subtle', title: 'A small zoom on bar lines' },
+      { value: 'smooth', label: 'Smooth', title: 'Crossfades, luma wipes, zooms through, light leaks and dips on bar lines, and a soft bounce on the beat' },
       { value: 'club', label: 'Club', title: 'Flash, zoom or RGB split on bar lines' },
+      { value: 'glitch', label: 'Glitch', title: 'Glitches, RGB splits, whip pans and zooms on every cut, and a colour pulse on the beat' },
       { value: 'hard', label: 'Hard', title: 'Flash, zoom, shake, RGB split, strobe on every cut' },
       ...(fxPreset === 'custom' ? [{ value: 'custom' as const, label: 'Custom' }] : []),
     ], (v) => {
@@ -857,7 +860,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       ...fxRows,
       field('On which cuts', segmented(t.when, [{ value: 'every', label: 'Every' }, { value: 'downbeat', label: 'Bar lines' }, { value: 'drop', label: 'The drop', title: 'The first cut after a break' }, { value: 'chance', label: 'By chance' }], v => setFx({ when: v }), 'On which cuts')),
       t.when === 'chance' ? field('Chance', h('div', { class: 'phpmv-row' }, chance, chanceVal)) : null,
-      check(t.mix, 'Mix: one random effect per cut (else all together)', v => setFx({ mix: v })),
+      check(t.mix, 'Mix: one effect per cut, picked for the music there (else all together)', v => setFx({ mix: v }), 'Calm parts get the soft ones, loud parts and drops the hard ones; now and then a second that goes with it'),
       check(t.followMusic, 'Stronger when the music is louder', v => setFx({ followMusic: v })),
       field('Flash colour', segmented(t.flashColor, [{ value: 'white', label: 'White' }, { value: 'accent', label: 'Accent' }], v => setFx({ flashColor: v }), 'Flash colour')))
     if (fxPreset !== 'custom')
@@ -895,17 +898,35 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }
 
     const steerDeps = { app, knownTags: libTags(), set }
+    // The picture's shape, and the camera moves.
+    const frameSeg = segmented<Frame>(s.frame, [
+      { value: 'landscape', label: 'Landscape 16:9' },
+      { value: 'portrait', label: 'Portrait 9:16', title: 'Stands up, for a phone: portrait clips fill it, landscape ones are cropped to the middle or stacked' },
+    ], v => set({ frame: v }), 'Frame')
+    const camVal = h('span', { class: 'phpmv-num phpmv-val' }, `${Math.round(s.camera.strength * 100)}%`)
+    const camRange = h('input', { 'type': 'range', 'min': '5', 'max': '100', 'step': '5', 'value': String(Math.round(s.camera.strength * 100)), 'class': 'phpmv-range', 'aria-label': 'Camera move strength', 'disabled': !s.camera.on, 'oninput': () => {
+      camVal.textContent = `${camRange.value}%`
+    }, 'onchange': () => set({ camera: { ...settings().camera, strength: Number(camRange.value) / 100 } }) })
+    const framePart = h('div', {},
+      field('Frame', frameSeg, s.frame === 'portrait'
+        ? 'Portrait clips fill it. Landscape clips are stacked two or three high where Split screen (Advanced: cut rules) is on, else cropped to the middle. Changing it plans again when Split screen is on.'
+        : 'The shape of the picture here and in an exported video.'),
+      check(s.camera.on, 'Camera moves on long shots', v => set({ camera: { ...settings().camera, on: v } }), 'A slow zoom or pan over a held shot or a long cut, timed to the bars'),
+      s.camera.on ? field('How far they move', h('div', { class: 'phpmv-row' }, camRange, camVal)) : null,
+      s.camera.on && systemCalm() ? h('p', { class: 'phpmv-hint phpmv-warn-text' }, 'Your system asks for less motion, so the camera stays still.') : null)
+
     stepStyle.append(
       h('div', { class: 'phpmv-sub' }, 'Pace'), cards, densityRow(steerDeps), advanced, partsFold(steerDeps),
       h('div', { class: 'phpmv-sub' }, 'Your device follows'), device, ...(strokesPart ? [strokesPart] : []),
       check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
+      framePart,
       field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default; past 100% it turns them up. Saved with the project, and it goes into an exported video. A clip with music of its own: pick its cut and press M to mute it, or turn it down with the slider by the cut.'),
       check(s.evenClips, 'Even out the clips’ sound', v => set({ evenClips: v }), 'Quiet clips up and loud ones down, towards one level'),
       h('p', { class: 'phpmv-hint' }, 'Each clip is measured over the bits the PMV uses (a few seconds a clip, the first time), then brought towards one level: quiet ones up, at most 4×, loud ones down. A clip that’s near silence stays as it is, and a clip’s own volume still applies on top.'),
       h('div', { class: 'phpmv-sub' }, 'Transitions at the cuts'), fxSeg, effects,
-      check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes and shakes'),
-      h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings. Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes and shakes.'),
-      ...(systemCalm() && fxPreset !== 'none' ? [h('p', { class: 'phpmv-hint phpmv-warn-text' }, 'Your system asks for less motion, so flashes, strobes and shakes are left out whatever these say: zooms, RGB splits, blurs and fades still play. On Windows it is Settings, Accessibility, Visual effects, Animation effects.')] : []))
+      check(t.reduceFlashing, 'Reduce flashing', v => setFx({ reduceFlashing: v }), 'Leaves out flashes, strobes, shakes, glitches and light leaks'),
+      h('p', { class: 'phpmv-hint' }, 'Flashes are held to 3 a second whatever the settings (a strobe counts twice, a light leak or a glitch once). Reduce flashing (on by itself when your system asks for less motion) leaves out flashes, strobes, shakes, glitches and light leaks.'),
+      ...(systemCalm() && fxPreset !== 'none' ? [h('p', { class: 'phpmv-hint phpmv-warn-text' }, 'Your system asks for less motion, so flashes, strobes, shakes, glitches, light leaks and the beat bounce are left out whatever these say, and the camera stays still: zooms, RGB splits, whip pans, fades and wipes still play. On Windows it is Settings, Accessibility, Visual effects, Animation effects.')] : []))
   }
   let lastFx: FxPresetId = 'none'
   /** The system asks for less motion (prefers-reduced-motion). */
@@ -1125,7 +1146,11 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   // ─── Export ──────────────────────────────────────────────────────────────
   let exportOpen = false
   let exportSize: ExportSize = '1080p'
+  /** The size picked for each frame shape. */
+  const exportSizes: Record<Frame, ExportSize> = { landscape: '1080p', portrait: '1080x1920' }
   let exportFps: ExportFps = 30
+  /** Record in real time even where the fast way would do. */
+  let exportRealtime = false
   let exportKey = ''
   const exportBar = h('div', { class: 'phpmv-progress phpmv-export-bar' }, h('div', { style: 'width:0%' }))
   const exportLine = h('div', { class: 'phpmv-num' })
@@ -1148,15 +1173,18 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const e = st.export
     if (!e) {
       const dur = duration()
+      const frame = st.settings.frame
+      exportSize = exportSizes[frame]
       const fmt = app.exportFormat(exportSize, exportFps)
       const mb = Math.max(1, Math.round(estimateBytes(dur, exportSize, exportFps) / 1e6))
       const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
       setKids(exportCard, 
         h('h3', {}, 'Export video'),
-        h('p', {}, 'phpmv plays the PMV once and records it to a video file: the cuts, split screens, transitions and captions, with the song and the clip sound. It records in real time, so it takes as long as the PMV.'),
+        h('p', {}, 'phpmv makes the PMV into a video file: the cuts, split screens, transitions, camera moves and captions, with the song and the clip sound. Where it can read every clip itself it draws the video frame by frame, several times faster than real time; otherwise it plays the PMV once and records it, as long as the PMV takes.'),
         h('div', { class: 'phpmv-grid2' },
-          field('Size', segmented(exportSize, [{ value: '720p', label: '720p' }, { value: '1080p', label: '1080p' }], (v) => {
+          field(frame === 'portrait' ? 'Size (portrait)' : 'Size', segmented(exportSize, sizesFor(frame).map(v => ({ value: v, label: sizeLabel(v) })), (v) => {
             exportSize = v
+            exportSizes[frame] = v
             drawExport()
           }, 'Size')),
           field('Frame rate', segmented(String(exportFps) as '30' | '60', [{ value: '30', label: '30 fps' }, { value: '60', label: '60 fps', title: 'Smoother, a bigger file and more work for the computer' }], (v) => {
@@ -1170,9 +1198,12 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         h('p', { class: 'phpmv-hint' }, 'Then save the video and its funscript under the same name, in the same folder: playhound, or any other player, plays them together as a scripted PMV, overlays and all. Keep playhound open while it records; you can leave this page.'),
         h('p', { class: 'phpmv-hint' }, 'A clip that streams from a site that won’t allow recording it is left out: the shot before stays on.'),
         android ? h('p', { class: 'phpmv-hint phpmv-warn-text' }, 'On Android the video goes out through the share sheet, which may not take a long one: 720p at 30 fps keeps it smallest.') : null,
+        check(exportRealtime, 'Record in real time instead', (v) => {
+          exportRealtime = v
+        }, 'Slower, as long as the PMV: plays it once and records it. For a fast export that came out wrong.'),
         h('div', { class: 'phpmv-row phpmv-modal-actions' },
           btn('Cancel', () => toggleExport(false)),
-          btn('Start export', () => void app.startExport(exportSize, exportFps), { primary: true, disabled: !fmt || !st.cuts.length || !!st.busy, title: st.busy ? st.busy.text : undefined })))
+          btn('Start export', () => void app.startExport(exportSize, exportFps, exportRealtime), { primary: true, disabled: !fmt || !st.cuts.length || !!st.busy, title: st.busy ? st.busy.text : undefined })))
       return
     }
     if (e.phase === 'opening' || e.phase === 'recording' || e.phase === 'finishing') {
@@ -1183,7 +1214,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         exportPreview,
         exportBar,
         exportLine,
-        h('p', { class: 'phpmv-hint' }, `${e.size} at ${e.fps} fps, ${e.format.label}. It records in real time: you can hide this or leave the page, but keep playhound open.`),
+        h('p', { class: 'phpmv-hint' }, `${sizeLabel(e.size)} at ${e.fps} fps, ${e.format.label}. ${e.mode === 'realtime' ? 'It records in real time' : 'It runs on its own'}: you can hide this or leave the page, but keep playhound open.`),
+        e.mode === 'realtime' && e.why ? h('p', { class: 'phpmv-hint phpmv-warn-text' }, `In real time, since ${e.why}.`) : null,
         h('div', { class: 'phpmv-row phpmv-modal-actions' },
           btn('Hide', () => toggleExport(false)),
           btn('Cancel export', () => app.cancelExport())))
@@ -1203,7 +1235,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const skipped = e.skipped ?? []
     setKids(exportCard, 
       h('h3', {}, 'Your video is ready'),
-      h('p', { class: 'phpmv-num' }, `${clock(e.duration)} · ${e.size} at ${e.fps} fps · ${e.format.label} · ${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`),
+      h('p', { class: 'phpmv-num' }, `${clock(e.duration)} · ${sizeLabel(e.size)} at ${e.fps} fps · ${e.format.label} · ${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`),
+      e.took ? h('p', { class: 'phpmv-muted phpmv-num' }, `Made in ${clock(e.took)}${e.mode === 'fast' && e.took > 0 ? `, ${speedLabel(e.duration / e.took)}` : ' (in real time)'}.`) : null,
+      e.mode === 'realtime' && e.why ? h('p', { class: 'phpmv-hint' }, `It was recorded in real time, since ${e.why}.`) : null,
       (e.lateS ?? 0) >= 0.5 ? h('p', { class: 'phpmv-warn-text' }, `Some clips came late (${(e.lateS ?? 0).toFixed(1)} s in all), and the shot before stayed on there. 720p or 30 fps gives the computer more time.`) : null,
       skipped.length ? h('p', { class: 'phpmv-warn-text' }, `Left out, since ${skipped.length === 1 ? 'it' : 'they'} wouldn’t play here: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ''}.`) : null,
       h('p', { class: 'phpmv-hint' }, e.hasScript
@@ -1227,7 +1261,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     exportModal.hidden = !exportOpen
     if (!exportOpen)
       return
-    const key = `${e?.phase ?? 'setup'}|${exportSize}|${exportFps}|${e?.savedVideo}|${e?.savedScript}|${st.settings.clipSound > 0}|${st.cuts.length > 0}|${!!st.busy}|${!!app.exportCanvas()}`
+    const key = `${e?.phase ?? 'setup'}|${e?.mode}|${st.settings.frame}|${exportSizes[st.settings.frame]}|${exportFps}|${e?.savedVideo}|${e?.savedScript}|${st.settings.clipSound > 0}|${st.cuts.length > 0}|${!!st.busy}|${!!app.exportCanvas()}`
     if (key !== exportKey) {
       exportKey = key
       buildExportCard()
@@ -1235,11 +1269,14 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     if (e && (e.phase === 'opening' || e.phase === 'recording' || e.phase === 'finishing')) {
       const f = e.duration ? Math.min(1, e.time / e.duration) : 0;
       (exportBar.firstElementChild as HTMLElement).style.width = `${Math.round(f * 100)}%`
+      const left = e.mode === 'fast' && e.speed ? Math.max(0, e.duration - e.time) / e.speed : Math.max(0, e.duration - e.time)
       exportLine.textContent = e.phase === 'opening'
-        ? 'Opening the first clips…'
+        ? (e.step ?? 'Opening the first clips…')
         : e.phase === 'finishing'
           ? 'Finishing the file…'
-          : `Recording ${clock(e.time)} of ${clock(e.duration)} · ${clock(Math.max(0, e.duration - e.time))} left`
+          : e.mode === 'fast'
+            ? `Drawing ${clock(e.time)} of ${clock(e.duration)}${e.speed ? ` · ${speedLabel(e.speed)} · about ${clock(left)} left` : ''}`
+            : `Recording ${clock(e.time)} of ${clock(e.duration)} · ${clock(left)} left`
     }
   }
 

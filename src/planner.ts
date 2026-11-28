@@ -75,6 +75,8 @@ export interface Cut {
 }
 
 export interface PlanInput {
+  /** The clips a split screen's panels want: portrait (side by side, the default) or landscape (stacked, in a portrait frame). */
+  panelShape?: 'portrait' | 'landscape'
   slots: readonly Slot[]
   targets: readonly Target[]
   clips: readonly ClipProfile[]
@@ -335,8 +337,8 @@ function pickFor(
   // This slot's own pool (a section's rule, a pin), when it has one.
   const own = whole ? null : input.slotPools?.[index]
   const base = own?.length ? own : input.clips
-  // A split-screen panel wants a portrait clip, when there are any.
-  const portrait = slot.panels ? base.filter(c => c.portrait) : []
+  // A split-screen panel wants a portrait clip (a landscape one, stacked in a portrait frame), when there are any.
+  const portrait = slot.panels ? base.filter(c => (input.panelShape === 'landscape' ? !c.portrait : c.portrait)) : []
   const clips = portrait.length ? portrait : base
   const poolSize = unitCount(clips)
   // Under a speed ramp the fit works in warped time: the targets and the

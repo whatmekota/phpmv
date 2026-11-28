@@ -1,12 +1,18 @@
-import type { FxPlay } from './fx'
-import type { Cut } from './planner'
-import type { MediaHandle } from './types'
-import type { Caption } from './captions'
 import type { ClipBus } from './bus'
+import type { Caption } from './captions'
+import type { Compositor, DrawInput } from './compose'
+import type { BeatHit, FxPlay } from './fx'
+import type { Cut } from './planner'
+import type { Frame } from './render'
+import type { Group, Source } from './scene'
+import type { MediaHandle } from './types'
 import { openClipBus } from './bus'
+import { createCompositor } from './compose'
+import { PLAIN } from './look'
 import { MAX_DECKS } from './lanes'
 import { deckGains, MAX_CLIP } from './mix'
 import { rampAt } from './ramps'
+import { blendOut, frameFor, sceneAt } from './scene'
 import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from './schedule'
 
 /**
@@ -29,11 +35,17 @@ import { BEND_HIDDEN, BEND_SHOWN, correction, cutIndexAt, sourceTimeAt } from '.
  * split screen each to theirs. Only the clips the decks are on are open
  * (MediaHandles), a handful at most.
  *
+ * The decks themselves are never seen: every frame the shot on screen (and
+ * the one it blends with in a transition) is drawn onto a canvas by the
+ * compositor (compose.ts), with its camera move and the transitions as
+ * look.ts has them, the same as the export draws. A deck that showed is
+ * kept on its cut while a crossfade, a wipe or a whip pan still shows it.
+ *
  * The clips are silent unless Clip sound is up; then only the deck (or a
  * split screen's decks) on screen is heard (mix.ts), at the decks' own
  * volume, or through WebAudio (bus.ts) once a clip is to be heard above
  * 100%. The export runs a player of its own off the page, its clip sound
- * always through WebAudio, and draws what view() says is on screen.
+ * always through WebAudio, and draws what frame() gives.
  */
 
 /**
@@ -75,8 +87,16 @@ export interface PlayerView {
   decks: readonly HTMLVideoElement[]
   /** The decks on screen, each with the cut it shows: one, or a split screen's panels. */
   shown: { deck: number, cut: number }[]
-  /** The deck a crossfade is fading out under the new one, with its cut. */
-  under: { deck: number, cut: number } | null
+}
+
+/** How the picture is drawn: the frame's shape, Fill the frame, the camera moves, the beat effects. */
+export interface Picture {
+  frame: Frame
+  fill: boolean
+  /** Camera moves' strength, 0 for none. */
+  camera: number
+  beat: readonly FxPlay[]
+  hits: readonly BeatHit[]
 }
 
 export interface PlayerState {
@@ -113,6 +133,10 @@ export interface Player {
   /** Captions with when each ends; `calm`: no flashing entrances (Reduce flashing). */
   setCaptions: (list: readonly { c: Caption, end: number }[], calm: boolean) => void
   setFill: (fill: boolean) => void
+  /** The frame's shape (a portrait one shows 9:16 inside the player), the camera moves and the beat effects. */
+  setPicture: (p: Partial<Picture>) => void
+  /** What to draw at song time t, at a size (the export): the decks as they are now. */
+  frame: (t: number, width: number, height: number) => DrawInput
   play: () => Promise<void>
   pause: () => void
   seek: (t: number) => void
@@ -144,11 +168,22 @@ export function createPlayer(deps: PlayerDeps): Player {
   audio.preload = 'auto'
   const note = document.createElement('div')
   note.className = 'phpmv-screen-note'
-  const flashLayer = document.createElement('div')
-  flashLayer.className = 'phpmv-flash'
   const capLayer = document.createElement('div')
   capLayer.className = 'phpmv-caps'
-  box.append(flashLayer, capLayer, note)
+  box.append(capLayer, note)
+  /** The page's picture: drawn every frame (the export draws its own, at its size). */
+  let comp: Compositor | null = null
+  if (!deps.manual) {
+    const canvas = document.createElement('canvas')
+    canvas.className = 'phpmv-canvas'
+    box.prepend(canvas)
+    comp = createCompositor(canvas, { log: deps.log })
+    box.classList.add('phpmv-drawn')
+  }
+  let pic: Picture = { frame: 'landscape', fill: true, camera: 0, beat: [], hits: [] }
+  let frameDirty = true
+  const ro = typeof ResizeObserver === 'function' && comp ? new ResizeObserver(() => (frameDirty = true)) : null
+  ro?.observe(box)
   let captions: readonly { c: Caption, end: number }[] = []
   let calmCaptions = false
   const capShown = new Map<string, HTMLElement>()
@@ -168,10 +203,11 @@ export function createPlayer(deps: PlayerDeps): Player {
       // Emptying a deck can report an error too: only a real clip counts.
       if (!deck.video || !el.getAttribute('src'))
         return
-      // Asked for with CORS for the clip mix (bus), from a site that won't
-      // give it: played without, its picture fine and its sound silent here.
-      if (bus && !deps.cors && el.crossOrigin !== null && !leaving) {
-        deps.log(`${deck.video}: its site won't let its sound be mixed, so it plays without it here`)
+      // Asked for with CORS (the page draws it, and mixes its sound), from a
+      // site that won't give it: played without. Its picture is then drawn
+      // more plainly (compose.ts), and its sound isn't heard over 100%.
+      if (!deps.cors && el.crossOrigin !== null && !leaving) {
+        deps.log(`${deck.video}: its site gives no CORS, so it plays without`)
         el.crossOrigin = null
         el.src = el.getAttribute('src')!
         return
@@ -209,8 +245,11 @@ export function createPlayer(deps: PlayerDeps): Player {
   let busFailed = false
   /** The decks on screen (several for a split screen), each with the cut it shows. */
   const shownDecks = new Map<Deck, number>()
-  /** The deck a crossfade is fading out, kept on its cut until it's gone. */
-  let fading: { deck: Deck, cut: number, until: number } | null = null
+  /** The group on screen, and the song time it came on while playing (-Infinity: as planned). */
+  let shownGroup: Group | null = null
+  let shownAt = Number.NEGATIVE_INFINITY
+  /** The decks that showed before, kept on their cuts until a blend into the new shot is over (song time). */
+  let fading: { decks: Map<Deck, number>, until: number } | null = null
   let raf = 0
   let lastEmit = 0
   let lastCut = -2
@@ -252,9 +291,9 @@ export function createPlayer(deps: PlayerDeps): Player {
     list.forEach((c, i) => byLane[Math.min(MAX_DECKS - 1, c.lane ?? i % 3)].push(i))
   }
 
-  /** Media from another origin loads with CORS in the export (deps.cors) and through the clip mix (its sound is silence to WebAudio otherwise). */
+  /** A clip from another origin loads with CORS: the page and the export draw it (and mix its sound). */
   function setSrc(el: HTMLMediaElement, url: string) {
-    if (deps.cors || (bus && el !== audio)) {
+    if (deps.cors || el !== audio) {
       const local = url.startsWith('blob:') || url.startsWith('data:') || (typeof location !== 'undefined' && url.startsWith(location.origin))
       el.crossOrigin = local ? null : 'anonymous'
     }
@@ -372,57 +411,22 @@ export function createPlayer(deps: PlayerDeps): Player {
     return lo < list.length ? list[lo] : -1
   }
 
-  // ─── Transitions ─────────────────────────────────────────────────────────
-  function playFx(d: Deck, prev: Deck | null, list: readonly FxPlay[], whole: boolean) {
-    // A split screen moves as one picture.
-    const target: HTMLElement = whole ? box : d.el
-    for (const f of list) {
-      const s = f.strength
-      const opts = { duration: f.ms, easing: 'ease-out' }
-      if (f.kind === 'flash') {
-        flashLayer.style.background = flashColor
-        flashLayer.animate([{ opacity: 0.85 * s }, { opacity: 0 }], opts)
-      }
-      else if (f.kind === 'strobe') {
-        flashLayer.style.background = flashColor
-        flashLayer.animate([{ opacity: 0.8 * s }, { opacity: 0, offset: 0.25 }, { opacity: 0.8 * s, offset: 0.5 }, { opacity: 0 }], { duration: f.ms })
-      }
-      else if (f.kind === 'zoom') {
-        target.animate([{ transform: `scale(${1 + 0.18 * s})` }, { transform: 'scale(1)' }], opts)
-      }
-      else if (f.kind === 'shake') {
-        const x = 14 * s
-        target.animate([{ transform: `translate(${x}px, ${-x / 2}px)` }, { transform: `translate(${-x}px, ${x / 3}px)` }, { transform: `translate(${x / 2}px, 0)` }, { transform: 'none' }], { duration: f.ms })
-      }
-      else if (f.kind === 'rgb') {
-        const x = Math.round(10 * s)
-        target.animate([{ filter: `drop-shadow(${x}px 0 rgba(255,0,60,.85)) drop-shadow(${-x}px 0 rgba(0,220,255,.85))` }, { filter: 'none' }], opts)
-      }
-      else if (f.kind === 'blur') {
-        target.animate([{ filter: `blur(${(10 * s).toFixed(1)}px)`, transform: `translateX(${-24 * s}px)` }, { filter: 'blur(0px)', transform: 'none' }], opts)
-      }
-      else if (f.kind === 'fade' && prev && prev !== d && !whole) {
-        fading = { deck: prev, cut: prev.cut, until: performance.now() + f.ms }
-        prev.el.classList.add('phpmv-under')
-        const a = d.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: f.ms })
-        a.onfinish = () => prev.el.classList.remove('phpmv-under')
-        a.oncancel = a.onfinish
-      }
-    }
-  }
+  const deckOf = (i: number) => decks[Math.min(MAX_DECKS - 1, cuts[i].lane ?? 0)]
 
-  /** Bring a cut (or a split screen's panels, cuts first..first+n-1) to the top. */
-  function showGroup(first: number, n: number) {
+  /** Bring a cut (or a split screen's panels, cuts first..first+n-1) to the top, at song time t. */
+  function showGroup(first: number, n: number, t: number, playing: boolean) {
     if (shownCut === first && shownDecks.size === n)
       return
-    const prev = shown
+    // The decks showing until now stay on their cuts while a blend into the new shot shows them.
+    const blend = blendOut(fx[first]) / 1000
+    fading = playing && shownDecks.size && blend > 0 ? { decks: new Map(shownDecks), until: t + blend } : null
     shownDecks.clear()
-    for (let k = 0; k < n; k++) {
-      const c = cuts[first + k]
-      shownDecks.set(decks[Math.min(MAX_DECKS - 1, c.lane ?? 0)], first + k)
-    }
-    shown = decks[Math.min(MAX_DECKS - 1, cuts[first].lane ?? 0)]
+    for (let k = 0; k < n; k++)
+      shownDecks.set(deckOf(first + k), first + k)
+    shown = deckOf(first)
     shownCut = first
+    shownGroup = { first, n }
+    shownAt = playing ? t : Number.NEGATIVE_INFINITY
     for (const x of decks) {
       const ci = shownDecks.get(x)
       x.el.classList.toggle('phpmv-on', ci !== undefined)
@@ -432,9 +436,98 @@ export function createPlayer(deps: PlayerDeps): Player {
       x.el.style.left = split ? `${((c!.panel ?? 0) / c!.panels!) * 100}%` : ''
       x.el.style.width = split ? `${100 / c!.panels!}%` : ''
     }
-    const list = fx[first]
-    if (list?.length && prev && !audio.paused)
-      playFx(shown, prev, list, n > 1)
+  }
+
+  // ─── The picture ─────────────────────────────────────────────────────────
+  /** Cut i's picture, if its deck is on it and has one. */
+  function sourceOf(i: number): Source | null {
+    const c = cuts[i]
+    if (!c)
+      return null
+    const d = deckOf(i)
+    if (d.video !== c.video || d.cut !== i || d.el.readyState < 2 || !d.el.videoWidth || failed.has(c.video))
+      return null
+    return { src: d.el, vw: d.el.videoWidth, vh: d.el.videoHeight, slot: decks.indexOf(d) }
+  }
+
+  /** What to draw at t at a size: the group on screen, with what its transitions need. */
+  function frameInput(t: number, width: number, height: number): DrawInput {
+    const sc = sceneAt(cuts, fx, t, shownGroup, shownAt)
+    return frameFor(cuts, sc, t, sourceOf, { width, height, fill: pic.fill, camera: pic.camera, flashColor, beat: pic.beat, hits: pic.hits })
+  }
+
+  /** The canvas fitted to the box: all of it, or a portrait frame standing in the middle. */
+  function placeCanvas() {
+    if (!comp || !frameDirty)
+      return
+    const bw = box.clientWidth
+    const bh = box.clientHeight
+    if (!bw || !bh)
+      return
+    frameDirty = false
+    let w = bw
+    let h = bh
+    if (pic.frame === 'portrait') {
+      w = Math.min(bw, (bh * 9) / 16)
+      h = Math.min(bh, (w * 16) / 9)
+    }
+    const x = (bw - w) / 2
+    const y = (bh - h) / 2
+    const el = comp.canvas
+    el.style.left = `${x}px`
+    el.style.top = `${y}px`
+    el.style.width = `${w}px`
+    el.style.height = `${h}px`
+    // The captions sit in the frame.
+    capLayer.style.inset = `${y}px ${x}px`
+    // Sharp on the screen, but never bigger than the largest export.
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const k = Math.min(dpr, 2560 / Math.max(w, h))
+    comp.resize(w * k, h * k)
+  }
+
+  /** The decks playing out of sight, asked for a frame now and then, so their decoders don't wait (see the exporter). */
+  function keepUp() {
+    if (typeof VideoFrame !== 'function')
+      return
+    for (const d of decks) {
+      if (d.el.paused || d.el.readyState < 2 || shownDecks.has(d) || fading?.decks.has(d))
+        continue
+      try {
+        new VideoFrame(d.el).close()
+      }
+      catch {}
+    }
+  }
+
+  /** What the last paint showed while paused: drawn again only when it changes (a seek, a clip's frame arriving, a setting). */
+  let paintedKey = ''
+  let paintedCanvas: HTMLCanvasElement | null = null
+
+  function paint(t: number, playing: boolean) {
+    if (!comp)
+      return
+    // The compositor's canvas changes once if it has to draw in 2D: place the new one.
+    if (comp.canvas !== paintedCanvas) {
+      paintedCanvas = comp.canvas
+      frameDirty = true
+    }
+    const resized = frameDirty
+    placeCanvas()
+    const el = comp.canvas
+    if (!el.width || !el.height)
+      return
+    if (!playing && !resized) {
+      const key = `${t}|${shownCut}|${el.width}x${el.height}|${JSON.stringify(pic.frame)}|${pic.fill}|${pic.camera}|${fx.length}|${[...shownDecks.keys()].map(d => `${d.el.currentTime}:${d.el.readyState}`).join(',')}`
+      if (key === paintedKey)
+        return
+      paintedKey = key
+    }
+    else {
+      paintedKey = ''
+    }
+    comp.draw(frameInput(t, el.width, el.height))
+    keepUp()
   }
 
   /** The captions on screen at t: new ones come in with their entrance, gone ones go. */
@@ -484,14 +577,16 @@ export function createPlayer(deps: PlayerDeps): Player {
     const t = at ?? audio.currentTime + (playing ? deps.lead ?? 0 : 0)
 
     const now = performance.now()
+    if (fading && (t >= fading.until || !playing))
+      fading = null
     decks.forEach((d, lane) => {
       let ci = laneCut(lane, t)
-      // On screen (or fading out under the next): it stays on the cut it
-      // shows, playing on, until another deck has taken over.
+      // On screen (or still shown in a blend into the next): it stays on
+      // the cut it shows, playing on, until another deck has taken over.
       if (shownDecks.has(d))
         ci = shownDecks.get(d)!
-      else if (fading && fading.deck === d && now < fading.until)
-        ci = fading.cut
+      else if (fading?.decks.has(d))
+        ci = fading.decks.get(d)!
       d.cut = ci
       if (ci < 0 || failed.has(cuts[ci].video)) {
         if (!shownDecks.has(d) || !playing)
@@ -539,7 +634,7 @@ export function createPlayer(deps: PlayerDeps): Player {
           d.el.currentTime = expected
         return
       }
-      const c = correction(d.el.currentTime - expected, 0.25, shownDecks.has(d) ? BEND_SHOWN : BEND_HIDDEN)
+      const c = correction(d.el.currentTime - expected, 0.25, shownDecks.has(d) || fading?.decks.has(d) ? BEND_SHOWN : BEND_HIDDEN)
       if (c.seek && !d.el.seeking)
         d.el.currentTime = expected
       d.el.playbackRate = Math.max(0.0625, Math.min(16, cut.rate * rampAt(cut.ramp, t) * rate * c.factor))
@@ -556,12 +651,13 @@ export function createPlayer(deps: PlayerDeps): Player {
       const n = i - first + 1
       let ready = true
       for (let k = first; k <= i && ready; k++) {
-        const d = decks[Math.min(MAX_DECKS - 1, cuts[k].lane ?? 0)]
+        const d = deckOf(k)
         ready = d.video === cuts[k].video && d.el.readyState >= 2 && !failed.has(cuts[k].video)
       }
       if (ready)
-        showGroup(first, n)
+        showGroup(first, n, t, playing)
     }
+    paint(t, playing)
     drawCaptions(t, playing)
     mixClips(playing)
 
@@ -585,6 +681,12 @@ export function createPlayer(deps: PlayerDeps): Player {
     shown = null
     shownCut = -1
     shownDecks.clear()
+    shownGroup = null
+    fading = null
+    // Nothing on screen: black, as the decks were when emptied.
+    if (comp?.canvas.width)
+      comp.draw({ cur: [], other: null, look: PLAIN, flashColor })
+    paintedKey = ''
     for (const x of decks) {
       x.el.classList.remove('phpmv-on', 'phpmv-panel')
       x.el.style.left = ''
@@ -632,6 +734,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     setFx(list, color) {
       fx = list
       flashColor = color
+      paintedKey = ''
     },
     setCaptions(list, calm) {
       captions = list
@@ -642,7 +745,16 @@ export function createPlayer(deps: PlayerDeps): Player {
     },
     setFill(fill) {
       box.classList.toggle('phpmv-fill', fill)
+      pic = { ...pic, fill }
     },
+    setPicture(p) {
+      if (p.frame && p.frame !== pic.frame)
+        frameDirty = true
+      pic = { ...pic, ...p }
+      paintedKey = ''
+      box.classList.toggle('phpmv-portrait', pic.frame === 'portrait')
+    },
+    frame: frameInput,
     async play() {
       if (!audio.src)
         return
@@ -685,12 +797,10 @@ export function createPlayer(deps: PlayerDeps): Player {
       mixClips(!audio.paused && !audio.ended)
     },
     view() {
-      const under = fading && performance.now() < fading.until ? { deck: decks.indexOf(fading.deck), cut: fading.cut } : null
       return {
         audio,
         decks: decks.map(d => d.el),
         shown: [...shownDecks].map(([d, cut]) => ({ deck: decks.indexOf(d), cut })),
-        under,
       }
     },
     state,
@@ -727,6 +837,8 @@ export function createPlayer(deps: PlayerDeps): Player {
       window.removeEventListener('pageshow', onBack)
       cancelAnimationFrame(raf)
       raf = 0
+      ro?.disconnect()
+      comp?.destroy()
       audio.pause()
       audio.removeAttribute('src')
       audio.load()

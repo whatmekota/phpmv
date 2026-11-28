@@ -1,23 +1,41 @@
 import type { Caption } from './captions'
 import type { Codecs, Tap } from './codecs'
-import type { FxPlay } from './fx'
+import type { DrawInput } from './compose'
+import type { FastClip } from './fast'
+import type { BeatHit, FxPlay } from './fx'
 import type { Cut } from './planner'
 import type { Player, PlayerView } from './player'
-import type { ExportFormat, ExportFps, ExportSize, Look, Rect } from './render'
+import type { ExportFormat, ExportFps, ExportSize } from './render'
+import type { Source } from './scene'
 import type { MediaHandle } from './types'
 import { clipLimiter } from './bus'
 import { openCodecs, openTap } from './codecs'
+import { createCompositor } from './compose'
+import { decodeSong, FrameReader, mixSound, openClip } from './fast'
+import { MAX_DECKS } from './lanes'
+import { frameCount, upcoming } from './offline'
 import { createPlayer } from './player'
-import { AUDIO_BITRATE, avcCodecs, captionLook, createSongClock, EXPORT_SIZES, fitRect, frameAt, fxLook, median, onScreen, panelRect, placeSound, PLAIN, recorderBitrate, songOffset, videoBitrate, wrapWords } from './render'
+import { AUDIO_BITRATE, avcCodecs, captionLook, createSongClock, EXPORT_SIZES, frameAt, median, onScreen, placeSound, recorderBitrate, songOffset, videoBitrate, wrapWords } from './render'
+import { frameFor, laneOf, leadIn, sceneAt } from './scene'
+import { sourceTimeAt } from './schedule'
 
 /**
- * The export: the PMV recorded to a video file, in real time.
+ * The export: the PMV made into a video file, fast where it can be.
  *
- * A player of its own (the page's, off the page) plays the plan exactly as
+ * The fast way (where WebCodecs can decode every clip and encode H.264 and
+ * AAC, as the desktop app can): nothing plays. Each clip is read in pieces
+ * and decoded straight to the frame each moment needs (fast.ts), frame n
+ * is drawn for n / fps seconds of song with the same compositor the page
+ * draws with, and the sound is mixed offline (the song, and the clip on
+ * screen at the Clip sound level). It goes as fast as the computer does,
+ * usually several times faster than real time, and the song starts exactly
+ * at the file's start.
+ *
+ * Otherwise, in real time: a player of its own (the page's, off the page) plays the plan exactly as
  * the page does: the same decks taking turns, the same lead-ins and
  * corrections, the song as the clock. What it has on screen (player.view)
- * is drawn onto a canvas at the export's size, with the transitions and
- * captions drawn as the page animates them (render.ts).
+ * is drawn at the export's size by the compositor the page draws with
+ * (compose.ts), and the captions as the page animates them (render.ts).
  *
  * Where WebCodecs has H.264 and AAC encoders (Electron), they make the file
  * (codecs.ts): frame n is the picture at n / fps seconds of song, drawn when
@@ -55,6 +73,14 @@ export interface ExportJob {
   /** The page's font, and its accent (the glow captions). */
   font: string
   accent: string
+  /** Camera moves' strength (0 for none), the beat effects and the beats. */
+  camera: number
+  beat: readonly FxPlay[]
+  hits: readonly BeatHit[]
+  /** Make: the song file itself, for the fast way to decode. */
+  song?: Blob
+  /** Try the fast way first (yes unless false). */
+  fast?: boolean
 }
 
 export interface ExportProgress {
@@ -62,6 +88,14 @@ export interface ExportProgress {
   /** Song seconds recorded. */
   time: number
   duration: number
+  /** Fast (drawn frame by frame), in real time, or not known yet. */
+  mode: 'fast' | 'realtime' | null
+  /** How many times faster than real time it goes (fast). */
+  speed?: number
+  /** Why it records in real time. */
+  why?: string
+  /** What it's doing while opening. */
+  step?: string
 }
 
 export interface ExportResult {
@@ -74,6 +108,11 @@ export interface ExportResult {
   lateS: number
   /** Clips that wouldn't play here (library ids), left out. */
   skipped: string[]
+  /** Made the fast way; else why it was recorded in real time. */
+  fast: boolean
+  why?: string
+  /** How long it took, seconds. */
+  took: number
 }
 
 export interface ExportRun {
@@ -88,6 +127,8 @@ export interface ExportDeps {
   open: (video: string) => Promise<MediaHandle | null>
   log: (...args: unknown[]) => void
   onProgress: (p: ExportProgress) => void
+  /** A clip's title, for saying which one can't go the fast way. */
+  title?: (video: string) => string
 }
 
 /**
@@ -105,6 +146,18 @@ const OPEN_TIMEOUT = 20_000
 const REF = 1000
 /** The mix's rate, which the AAC encoder takes everywhere. */
 const SAMPLE_RATE = 48_000
+/** The fast way: how far ahead a cut's decoder gets going, seconds of song. */
+const WARM_S = 0.6
+
+const hasWebCodecs = () => typeof VideoDecoder === 'function' && typeof VideoEncoder === 'function' && typeof AudioDecoder === 'function' && typeof AudioEncoder === 'function' && typeof OfflineAudioContext === 'function'
+
+async function eachLimit<T>(items: readonly T[], n: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let i = 0
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length)
+      await fn(items[i++])
+  }))
+}
 
 export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
   const { width: W, height: H } = EXPORT_SIZES[job.size]
@@ -117,6 +170,14 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
   const g = canvas.getContext('2d', { alpha: false })!
   g.fillStyle = '#000'
   g.fillRect(0, 0, W, H)
+  /** The picture, drawn as the page draws it; the captions go over it on the canvas above. */
+  const comp = createCompositor(undefined, { log: deps.log })
+  comp.resize(W, H)
+  const started = performance.now()
+  let mode: ExportProgress['mode'] = null
+  let why: string | undefined
+  let step: string | undefined
+  let speed: number | undefined
 
   // Made at once, from the click that started the export (it may not be allowed to start later).
   const ac = new AudioContext({ sampleRate: SAMPLE_RATE })
@@ -151,9 +212,6 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
   let lateS = 0
   let lastT = 0
   let lastProgress = 0
-  /** The cut on screen, and the song time it came on (its transitions run from there). */
-  let fxCut = -1
-  let fxFrom = 0
   let phase: ExportProgress['phase'] = 'opening'
   /** The song's length, as the file has it (known once it is loaded). */
   let songLen = job.duration
@@ -162,54 +220,18 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
     if (!force && now - lastProgress < 250)
       return
     lastProgress = now
-    deps.onProgress({ phase, time: Math.min(lastT, job.duration), duration: job.duration })
+    deps.onProgress({ phase, time: Math.min(lastT, job.duration), duration: job.duration, mode, speed, why, step })
   }
 
   // ─── Drawing ─────────────────────────────────────────────────────────────
-  function drawDeck(el: HTMLVideoElement, box: Rect, cover: boolean) {
-    g.fillStyle = '#000'
-    g.fillRect(box.x, box.y, box.w, box.h)
-    if (el.readyState < 2 || !el.videoWidth || !el.videoHeight)
-      return
-    const f = fitRect(el.videoWidth, el.videoHeight, box, cover)
-    g.save()
-    g.beginPath()
-    g.rect(box.x, box.y, box.w, box.h)
-    g.clip()
-    g.drawImage(el, f.sx, f.sy, f.sw, f.sh, f.dx, f.dy, f.dw, f.dh)
-    g.restore()
-  }
-
-  /**
-   * A deck, or a split screen's decks, as the page lays them out. `whole`:
-   * the full frame whatever its cut (a deck fading out under the next one
-   * leaves its panel, as on the page).
-   */
-  function drawPicture(v: PlayerView, list: { deck: number, cut: number }[], look: Look, whole = false) {
-    g.save()
-    if (look.scale !== 1 || look.dx || look.dy) {
-      g.translate(W / 2 + look.dx * k, H / 2 + look.dy * k)
-      g.scale(look.scale, look.scale)
-      g.translate(-W / 2, -H / 2)
-    }
-    const filters: string[] = []
-    if (look.rgb > 0.05) {
-      const x = (look.rgb * k).toFixed(1)
-      const a = (0.85 * look.rgbAlpha).toFixed(3)
-      filters.push(`drop-shadow(${x}px 0 rgba(255,0,60,${a})) drop-shadow(-${x}px 0 rgba(0,220,255,${a}))`)
-    }
-    if (look.blur > 0.05)
-      filters.push(`blur(${(look.blur * k).toFixed(1)}px)`)
-    if (filters.length)
-      g.filter = filters.join(' ')
-    for (const { deck, cut } of list) {
-      const c = job.cuts[cut]
-      const panels = c?.panels ?? 1
-      const split = panels > 1 && !whole
-      const box = split ? panelRect(W, H, c.panel ?? 0, panels) : { x: 0, y: 0, w: W, h: H }
-      drawDeck(v.decks[deck], box, job.fill || split)
-    }
-    g.restore()
+  /** A frame: the picture by the compositor, then the captions over it. */
+  function paint(input: DrawInput, t: number) {
+    comp.draw(input)
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.globalAlpha = 1
+    g.filter = 'none'
+    g.drawImage(comp.canvas, 0, 0, W, H)
+    drawCaptions(t)
   }
 
   function drawCaptions(t: number) {
@@ -275,36 +297,12 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
     }
   }
 
+  /** The real-time way's frame: what the player has on screen now. */
   function draw(t: number) {
-    const v = player!.view()
-    g.setTransform(1, 0, 0, 1, 0, 0)
-    g.globalAlpha = 1
-    g.filter = 'none'
-    g.fillStyle = '#000'
-    g.fillRect(0, 0, W, H)
-    const cut = v.shown.length ? Math.min(...v.shown.map(s => s.cut)) : -1
-    if (cut !== fxCut) {
-      fxCut = cut
-      fxFrom = t
-    }
-    const list = cut >= 0 ? job.fx[cut] ?? [] : []
-    const split = v.shown.length > 1
-    const look = list.length ? fxLook(list, (t - fxFrom) * 1000, !split && !!v.under) : PLAIN
-    if (look.fade < 1 && v.under) {
-      drawPicture(v, [v.under], PLAIN, true)
-      g.globalAlpha = look.fade
-    }
-    if (v.shown.length)
-      drawPicture(v, v.shown, look)
-    g.globalAlpha = 1
-    if (look.flash > 0.005) {
-      g.globalAlpha = Math.min(1, look.flash)
-      g.fillStyle = job.flashColor
-      g.fillRect(0, 0, W, H)
-      g.globalAlpha = 1
-    }
-    drawCaptions(t)
-    keepUp(v, look.fade < 1)
+    const input = player!.frame(t, W, H)
+    paint(input, t)
+    const drawn = new Set<unknown>([...input.cur, ...(input.other ?? [])].map(l => l.src))
+    keepUp(player!.view(), drawn)
   }
 
   /**
@@ -314,11 +312,11 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
    * its cut came it gave drawImage a frame up to 25 behind, or the same one
    * for 200 ms, while it caught up.
    */
-  function keepUp(v: PlayerView, under: boolean) {
+  function keepUp(v: PlayerView, drawn: ReadonlySet<unknown>) {
     if (typeof VideoFrame !== 'function')
       return
-    v.decks.forEach((el, i) => {
-      if (el.paused || el.readyState < 2 || v.shown.some(s => s.deck === i) || (under && v.under?.deck === i))
+    v.decks.forEach((el) => {
+      if (el.paused || el.readyState < 2 || drawn.has(el))
         return
       try {
         new VideoFrame(el).close()
@@ -500,6 +498,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
       tr.stop()
     tap?.stop()
     codecs?.close()
+    comp.destroy()
     void ac.close().catch(() => {})
   }
 
@@ -540,6 +539,9 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
       offsetMs: Math.max(0, Math.round(songStart - recStart)),
       lateS,
       skipped,
+      fast: false,
+      why,
+      took: (performance.now() - started) / 1000,
     })
   }
 
@@ -571,7 +573,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
       if (cancelled)
         return
       deps.log(`export: ${c.label}; ${next} frames${r.dropped ? `, ${r.dropped} left out (the encoder fell behind)` : ''}; the song started ${(offset ?? 0).toFixed(3)} s into the mix`)
-      resolveDone({ blob: r.blob, mime: r.mime, offsetMs: 0, lateS, skipped })
+      resolveDone({ blob: r.blob, mime: r.mime, offsetMs: 0, lateS, skipped, fast: false, why, took: (performance.now() - started) / 1000 })
     }
     catch (err) {
       finished = false
@@ -629,6 +631,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
     })
     p.setFx(job.fx, job.flashColor)
     p.setFill(job.fill)
+    p.setPicture({ fill: job.fill, camera: job.camera, beat: job.beat, hits: job.hits })
     p.setVolume(1, false)
     p.setClipSound(job.clipSound)
     p.setClipLevels(job.clipLevels ?? new Map())
@@ -676,9 +679,234 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
     }
   }
 
+  // ─── The fast way ────────────────────────────────────────────────────────
+  /** Real time from here, and why. */
+  const slow = (reason: string) => {
+    why = reason
+    deps.log(`export: in real time: ${reason}`)
+    return null
+  }
+
+  /** The fast export, or null to record in real time instead (why says why), or 'cancelled'. */
+  async function tryFast(): Promise<ExportResult | null | 'cancelled'> {
+    if (job.fast === false)
+      return null
+    if (job.format.ext !== 'mp4' || !hasWebCodecs())
+      return slow('this version of playhound can’t decode and encode video itself')
+    step = 'Reading the clips…'
+    report(true)
+    const videos = [...new Set(job.cuts.map(c => c.video))]
+    const clips = new Map<string, FastClip>()
+    const bad: string[] = []
+    await eachLimit(videos, 4, async (v) => {
+      if (cancelled || bad.length)
+        return
+      const r = await openClip(v, deps.open, job.clipSound > 0 && (job.clipLevels?.get(v) ?? 1) > 0)
+      if ('why' in r)
+        bad.push(`“${deps.title?.(v) ?? v}” ${r.why}`)
+      else
+        clips.set(v, r)
+    })
+    const closeAll = () => {
+      for (const c of clips.values())
+        c.handle.close()
+    }
+    if (cancelled) {
+      closeAll()
+      return 'cancelled'
+    }
+    if (bad.length) {
+      closeAll()
+      return slow(bad[0])
+    }
+    step = 'Reading the song…'
+    report(true)
+    const song = await decodeSong(job.song ?? job.src, SAMPLE_RATE, deps.log).catch(() => null)
+    if (cancelled) {
+      closeAll()
+      return 'cancelled'
+    }
+    if (!song) {
+      closeAll()
+      return slow('the song’s sound can’t be decoded that way here')
+    }
+    const length = song.duration
+    songLen = length
+    let c: Codecs | null = null
+    try {
+      c = await openCodecs({
+        width: W,
+        height: H,
+        fps,
+        video: avcCodecs(job.size, fps),
+        bitrate: videoBitrate(job.size, fps),
+        sampleRate: SAMPLE_RATE,
+        audioBitrate: AUDIO_BITRATE,
+        onError: err => deps.log('export: encoder:', err),
+        log: deps.log,
+      }, canvas)
+      if (!c) {
+        closeAll()
+        return slow('this version of playhound can’t encode H.264 itself')
+      }
+      codecs = c
+      step = job.clipSound > 0 ? 'Mixing the clips’ sound…' : 'Getting the sound ready…'
+      report(true)
+      const mix = await mixSound({ cuts: job.cuts, song, length, clipSound: job.clipSound, clipLevels: job.clipLevels ?? new Map(), clips, sampleRate: SAMPLE_RATE })
+      if (cancelled)
+        return 'cancelled'
+      step = undefined
+      mode = 'fast'
+      phase = 'recording'
+      report(true)
+      return await drawFast(c, clips, mix, length)
+    }
+    catch (err) {
+      if (cancelled)
+        return 'cancelled'
+      deps.log('export: the fast way stopped:', err)
+      c?.close()
+      codecs = null
+      lateS = 0
+      lastT = 0
+      return slow(`the fast way stopped (${err instanceof Error ? err.message : String(err)})`)
+    }
+    finally {
+      closeAll()
+    }
+  }
+
+  /** Every frame drawn in turn, from the clips decoded to the moment each needs; the sound mixed already. */
+  async function drawFast(c: Codecs, clips: ReadonlyMap<string, FastClip>, mix: AudioBuffer, length: number): Promise<ExportResult | 'cancelled'> {
+    const total = frameCount(length, fps)
+    const readers = new Map<number, FrameReader>()
+    const readerFor = (lane: number) => {
+      let r = readers.get(lane)
+      if (!r) {
+        r = new FrameReader()
+        readers.set(lane, r)
+      }
+      return r
+    }
+    const planes = [mix.getChannelData(0), mix.getChannelData(1)]
+    let soundAt = 0
+    /** The sound up to song time `to` into the file, a second at a time (kept just ahead of the picture, so the two interleave). */
+    const soundTo = (to: number) => {
+      const end = Math.min(planes[0].length, Math.round(to * SAMPLE_RATE))
+      while (soundAt < end) {
+        const n = Math.min(SAMPLE_RATE, end - soundAt)
+        c.sound([planes[0].subarray(soundAt, soundAt + n), planes[1].subarray(soundAt, soundAt + n)], soundAt)
+        soundAt += n
+      }
+    }
+    const warmed = new Set<number>()
+    const t0 = performance.now()
+    try {
+      for (let n = 0; n < total; n++) {
+        if (cancelled)
+          return 'cancelled'
+        // The picture in the middle of the frame's time on screen: a cut shows on the frame nearest its beat.
+        const t = (n + 0.5) / fps
+        const sc = sceneAt(job.cuts, job.fx, t)
+        const need: number[] = []
+        for (const grp of [sc.cur, sc.prev, sc.next]) {
+          for (let k = 0; grp && k < grp.n; k++)
+            need.push(grp.first + k)
+        }
+        const busy = new Map<number, number>()
+        const frames = new Map<number, Source>()
+        await Promise.all(need.map(async (i) => {
+          const cut = job.cuts[i]
+          const lane = laneOf(cut, i, MAX_DECKS)
+          // One decoder per deck, as the player has one element per deck: a deck wanted twice at once shows only the first.
+          if (busy.has(lane))
+            return
+          busy.set(lane, i)
+          const clip = clips.get(cut.video)
+          if (!clip)
+            return
+          const r = readerFor(lane)
+          r.used = t
+          const f = await r.at(clip, Math.max(0, sourceTimeAt(cut, t)))
+          if (f)
+            frames.set(i, { src: f, vw: f.displayWidth, vh: f.displayHeight, slot: lane })
+        }))
+        // The next cuts' decoders get going now, while this frame is drawn and encoded.
+        for (const i of upcoming(job.cuts, t, WARM_S)) {
+          const cut = job.cuts[i]
+          const lane = laneOf(cut, i, MAX_DECKS)
+          if (warmed.has(i) || busy.has(lane))
+            continue
+          const clip = clips.get(cut.video)
+          if (!clip)
+            continue
+          warmed.add(i)
+          const r = readerFor(lane)
+          r.used = t
+          void r.at(clip, Math.max(0, sourceTimeAt(cut, cut.start - leadIn(job.fx[i]) / 1000))).catch(() => {})
+        }
+        const input = frameFor(job.cuts, sc, t, i => frames.get(i) ?? null, { width: W, height: H, fill: job.fill, camera: job.camera, flashColor: job.flashColor, beat: job.beat, hits: job.hits })
+        paint(input, t)
+        if (sc.cur && !input.cur.length)
+          lateS += 1 / fps
+        soundTo(t + 1)
+        await c.ready(4)
+        c.frame(canvas, n)
+        lastT = t
+        const wall = (performance.now() - t0) / 1000
+        speed = wall > 0.5 ? t / wall : undefined
+        report()
+        if (n % 30 === 0) {
+          // A deck not used for a while lets its decoder go.
+          for (const r of readers.values()) {
+            if (t - r.used > 3)
+              r.sleep()
+          }
+          // A breath for the page now and then.
+          await new Promise(r => setTimeout(r, 0))
+        }
+      }
+      soundTo(length)
+      phase = 'finishing'
+      lastT = length
+      report(true)
+      const r = await c.finish()
+      deps.log(`export: fast, ${total} frames in ${((performance.now() - t0) / 1000).toFixed(1)} s (${speed?.toFixed(2)}× real time); ${c.label}`)
+      finished = true
+      cleanup()
+      return { blob: r.blob, mime: r.mime, offsetMs: 0, lateS, skipped: [], fast: true, took: (performance.now() - started) / 1000 }
+    }
+    finally {
+      for (const r of readers.values())
+        r.close()
+    }
+  }
+
+  // ─── Running ─────────────────────────────────────────────────────────────
   void (async () => {
     try {
       report(true)
+      const fastResult = await tryFast()
+      if (fastResult === 'cancelled' || cancelled)
+        return
+      if (fastResult) {
+        resolveDone(fastResult)
+        return
+      }
+      mode = 'realtime'
+      step = undefined
+      phase = 'opening'
+      report(true)
+      await realtime()
+    }
+    catch (err) {
+      fail(err)
+    }
+  })()
+
+  /** The real-time way: a player plays the PMV once, and what it shows is recorded. */
+  async function realtime() {
+    {
       await ac.resume()
       const wc = await openWebCodecs()
       if (cancelled) {
@@ -748,10 +976,7 @@ export function startExport(job: ExportJob, deps: ExportDeps): ExportRun {
       if (!player.state().playing && !finished)
         throw new Error('The sound would not play.')
     }
-    catch (err) {
-      fail(err)
-    }
-  })()
+  }
 
   return {
     canvas,
