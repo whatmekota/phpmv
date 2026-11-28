@@ -11,11 +11,11 @@ What other auto-PMV tools can't know, phpmv reads from your scripts: where the a
 - **From the store**: **Settings → Plugins → Discover → PMV maker**.
 - **By hand**: download `phpmv-<version>.zip` from [Releases](https://github.com/whatmekota/phpmv/releases) and drop it on **Settings → Plugins**.
 
-Needs playhound **2.2.8** or newer (plugin API 7).
+Needs playhound **2.2.8** or newer (plugin API 7). Making a PMV from **your clips** needs playhound **2.3.2** (plugin API 9); on an older one the Clips step says so and works as before.
 
 It asks for four permissions:
 
-- **Read your library**: the clips, their scripts and thumbnails, and their pictures for its own player.
+- **Read your library**: the clips, their scripts and thumbnails, and their pictures for its own player; and the clips and clip lists you saved in playhound.
 - **Follow a video playing in another app**: playhound plays the device script to phpmv's clock, with your latency, offsets, intensity, edges and panic.
 - **Play videos**: for a cut's **Source** button, which plays that clip's video in playhound's player.
 - **Show its own page**: where it all happens. Open it from the left nav (**PMV**) or the command palette (**Make a PMV**).
@@ -24,7 +24,7 @@ It asks for four permissions:
 
 1. **Open PMV** from the left nav and stay on **Make**.
 2. **Song**: pick an audio file (or a video to take the sound from). playhound finds its beats: a few seconds a minute of music the first time, instant after. Check the tempo it shows. If your device should stroke faster or slower than the beat, change **Strokes per beat** (½ · 1 · 2).
-3. **Clips**: choose which scripted videos may appear, by tags, a playlist, a folder or stars, landscape or portrait. It shows how many match. **30 or more steady clips** make a good PMV; fewer still work, with more repeats.
+3. **Clips**: choose which scripted videos may appear, by tags, a playlist, a folder or stars, landscape or portrait. It shows how many match. **30 or more steady clips** make a good PMV; fewer still work, with more repeats. Or pick **Your clips**: only the stretches you saved in playhound (see [From your clips](#from-your-clips)).
 4. **Style**: leave the pace at **Normal** for a start. **Your device follows** the music's script by default.
 5. **Make PMV**, then **Play**.
 
@@ -42,6 +42,28 @@ Then make it yours:
 ## Re-video an existing PMV
 
 Have a scripted PMV whose music and script you love, but you've seen the video a hundred times? Switch to **Re-video** and pick it from your library. phpmv keeps its sound and its script, and replaces the picture with your clips: cut on its beats, each clip matched to the script's speed at that moment. Your device plays the PMV's own script, as it always did. **Skip strokes shorter than** stops small flicks in its script from counting as beats.
+
+## From your clips
+
+playhound 2.3.2 keeps **clips**: loop a stretch of a video with A and B and **Save as clip** (Shift + A), and gather clips into clip lists in its Clips view. phpmv can make a PMV from just those stretches.
+
+In the Clips step, switch to **Your clips** and pick **All clips** or one clip list. Each clip lends only its own stretch: the strokes are read inside it, a piece is cut from it and never runs past its end, and **Another clip**, Reshuffle, your likes and bans all stay inside your clips. Two clips of one video count as two shots for variety, so a long video you saved ten clips of doesn't crowd out the others. A clip whose video isn't in the library, has no script or won't play is left out, and the step says how many.
+
+Short clips are fine. With clips shorter than the cuts would be, phpmv keeps the cuts short enough for most of them (and the flash cuts' runs too), and with few clips each comes back now and then, the bit shown longest ago first. The step tells you how much video your clips add up to and warns when that's thin for the song ("Your clips add up to 1:14 for a 2:58 song: each bit will be shown about 2 times").
+
+A project made from your clips is saved with which list it was, and opens again with it. Re-video can use your clips too: pick them in its Clips step the same way.
+
+## Steer it
+
+You never have to edit cuts by hand. These steer the plan instead, and each plans again at once (locked cuts stay); Reshuffle keeps all of it, the way it keeps locks, and Ctrl + Z undoes it.
+
+- **Cuts** (under the pace cards): fewer, longer cuts or more, shorter ones than the pace sets, everywhere. A step halves or doubles them.
+- **Advanced: by part of the song**: for the **drops**, **builds**, **breakdowns** and **the rest**, how the cuts go there (**As set**, **Busier**, **Calmer**, **Hold**: as long as a cut goes, no flash cuts) and **Only clips tagged** some tags there. **Keep these for the drops** (or wherever) keeps those clips out of everywhere else. A part where nothing fits the tags takes any clip.
+- **Paint a stretch**: drag along the strip at the foot of the timeline, then pick how that stretch cuts or which clips it takes. It shows as a pill on the strip; click it to change it, **Reshuffle here** or **Clear** it. A painted stretch wins over its part's settings.
+- **Pin** (on a picked cut): this piece opens every drop (or build, or breakdown), in every plan. Click Pin again to unpin it; pinned pieces are listed under Advanced: by part of the song. In a pool of your clips, a pin stays inside your clips.
+- **Reshuffle this part** (on a picked cut): other clips for just the drop, build, breakdown or painted stretch it's in; the rest stays as it is.
+
+Painted stretches and pins are saved with the project, like captions; a new song starts without them.
 
 ## Good to know
 
@@ -72,11 +94,12 @@ Pick a scripted PMV from your library. phpmv keeps its sound and its script, and
 
 ### The cuts
 
-- The timeline shows the cuts over the song's energy, breakdowns shaded and drops marked. A row of marks says why each cut is there (a drop, a bar line, a beat, a held shot), with a dot when it lands on one of your device's stroke bottoms; a clip wide enough shows its strokes a minute. Hover a cut for its clip, why it's there, its stroke rate against the music's and how well it's on the beat; Ctrl + wheel to zoom. Beside the caption buttons, the plan at a glance: how much of it is on the beat, the mean speed change, videos used, repeats.
+- The timeline shows the cuts over the song's energy, breakdowns shaded and drops marked. A row of marks says why each cut is there (a drop, a bar line, a beat, a held shot), with a dot when it lands on one of your device's stroke bottoms; a clip wide enough shows its strokes a minute. Hover a cut for its clip, why it's there, its stroke rate against the music's and how well it's on the beat. Beside the caption buttons, the plan at a glance: how much of it is on the beat, the mean speed change, videos used, repeats.
 - **Click** a cut to inspect it: which clip, where, how long, how well it's on the beat, at what speed. Its controls, grouped: **Lock** it to keep it, **Another clip** to swap just that one, **Play from here** (or click its picture); **More like this** and **Never this bit**; its clip's own sound (a mute and a volume); a **Caption**, and **Source** to watch that clip's video in playhound's player. Double-click a cut plays from it too.
 - **A clip's own sound**: muted, turned down or up (to 200%), for that clip wherever it plays, in this PMV and every other (kept by the video's fingerprint, like the likes). Pick its cut and press **M**, or **[** and **]** for quieter and louder, or use the slider by the cut. The timeline marks a muted, turned-down or turned-up clip; **Advanced → Your likes, bans and clip sound** lists them to put back. It goes into an exported video too.
 - **Keys** (with the page focused, not while typing): Space play/pause, R reshuffle, L lock, ← → the cut before or after, U more like this, D never this bit, M mute the picked cut's clip (the music with none picked), [ ] that clip quieter or louder, Shift+M mute the music, ↑ ↓ the music's volume, ? lists them.
-- **Reshuffle** picks other clips for the same cuts (a new seed); locked cuts stay.
+- **Zoom**: Ctrl + wheel (or a trackpad's pinch) about the pointer, two fingers on a touch screen, or the buttons at the end of the row above the timeline; **Fit** shows the whole song. Drag the timeline (or swipe it, or Shift + wheel) to move along. **Follow** (on by default) keeps the playhead in view while it plays, turning the page as it nears the edge; moving the view yourself pauses it for a moment. Zoomed in, the timeline shows more: finer ticks, bar lines and beats over the cuts, a dot where your device's stroke bottoms out and a tick where each clip's does (on the beat, they line up), each cut's clip, where in it and at what speed, and captions as wide as there's room for. Only the part in view is drawn, so a long song stays smooth.
+- **Reshuffle** picks other clips for the same cuts (a new seed); locked cuts stay. **Reshuffle this part** does it for one part only (see [Steer it](#steer-it)).
 - **Pace**: Calm (2–4 bars a cut), Normal (1–4, by loudness, the default), Frantic (half a bar to 2), **Every kick in the drops** (flash cuts in intense steady parts, long cuts and held shots in breakdowns), **Every beat** or **Every 2 beats** (wherever the beat is steady).
 - **Cut rules** (Advanced, under Pace, in groups) set every part of that by hand: lengths when calm, in between and intense, where those start, shortest and longest cut, bar lines or any beat, landing on the stroke, the drop, breaks, flash cuts (on beats or stroke bottoms), speed nudge (±15% by default), half and double time, how soon a video comes back, fresh pieces against repeats. Changing any makes the pace Custom.
 - **Flash cuts**: a few clips play at once and take turns on top every beat or two, each lined up so its strokes bottom out on the beat; a clip changes only while it's hidden. Where your device strokes slower than that, the change comes on every stroke bottom, never mid-stroke. The timeline shows a row per clip.
@@ -144,6 +167,8 @@ Then the cuts are put right by what else is known. A cut lands right on every dr
 - Clips that stream as HLS (from some library sources) are skipped, as are clips that won't play; a clip that can't be decoded is left out of later plans (**Try them again**, in the Clips step, forgets which), one that only failed to load is tried again next time.
 - Picking a clip's piece needs its stroke script (L0); other axes aren't used for choosing. "Follows the clips" stitches the stroke axis only.
 - A pool over 400 clips is sampled (differently for each seed).
+- Your clips need playhound 2.3.2. A project made from your clips, opened on an older playhound, plays as saved; making it again there takes the library's videos.
+- Painting and Hold steer where the cuts go; flash cuts still come only where the pace has them (and never in a held stretch).
 
 ## Developing
 
@@ -159,12 +184,12 @@ In playhound, **Settings → Plugins → Load from folder…** and pick this fol
 Tests and checks:
 
 ```sh
-npm test             # the planning (strokes, cut placement, fitting, variety, script beats, stitching), the export's drawing, the clip sound and evening it out
+npm test             # the planning (strokes, cut placement, fitting, variety, script beats, stitching, your clips, steering), the timeline's zoom, the export's drawing, the clip sound and evening it out
 npm run typecheck
 npm run build        # dist/index.js and phpmv.zip
 ```
 
-The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, onto the drops and the strokes, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, the plan at a glance, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/tempo.ts` (strokes per beat, half or double beats, sections carried over), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips). `src/render.ts` (the export's format, what's on screen at a moment, framing, transitions and captions as drawn), `src/mix.ts` (which clip is heard, and how loud) and `src/loudness.ts` (a stretch's loudness, the gain that evens it out, the limiter's numbers) are pure and tested too. `src/meter.ts` measures a clip's stretch, `src/bus.ts` takes the clips' sound past 100% through WebAudio with a limiter, `src/player.ts` is the stacked player, `src/exporter.ts` records a player of its own to a video file, `src/app.ts` wires it all to playhound, `src/page.ts` is the page. `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
+The planning is pure and tested: `src/strokes.ts` (strokes and steady runs in a script), `src/rules.ts` (the cut rules and presets), `src/cuts.ts` (where cuts go, onto the drops and the strokes, and the flash decks' runs), `src/lanes.ts` (which deck shows each cut), `src/fx.ts` (transitions), `src/facts.ts` (song facts, the plan at a glance, pool advice, keys), `src/taste.ts` (intensity, match cuts, likes and bans), `src/ramps.ts` (speed ramps), `src/captions.ts`, `src/tempo.ts` (strokes per beat, half or double beats, sections carried over), `src/targets.ts` and `src/fit.ts` (what a cut asks of a clip, and how well a piece fits), `src/planner.ts` (choosing, with variety), `src/scriptBeats.ts` (beats read off a PMV's script), `src/stitch.ts` (the device script from the clips), `src/clipPool.ts` (a pool of your clips: each video cut down to its clips' stretches, the longest cut for their lengths, the advice), `src/steer.ts` (the parts of the song, painted stretches, pins, busier and calmer, which clips where) and `src/zoom.ts` (the timeline's zoom: fitting, zooming about a point, ticks, following). `src/render.ts` (the export's format, what's on screen at a moment, framing, transitions and captions as drawn), `src/mix.ts` (which clip is heard, and how loud) and `src/loudness.ts` (a stretch's loudness, the gain that evens it out, the limiter's numbers) are pure and tested too. `src/meter.ts` measures a clip's stretch, `src/bus.ts` takes the clips' sound past 100% through WebAudio with a limiter, `src/player.ts` is the stacked player, `src/exporter.ts` records a player of its own to a video file, `src/app.ts` wires it all to playhound, `src/page.ts` is the page, with `src/tlZoom.ts` (the timeline's zoom, what's drawn for the part in view, painting), `src/steerUi.ts` (steering in the Style step), `src/clipsUi.ts` (your clips in the Clips step), `src/dom.ts` (their small DOM helpers) and `src/stylePlan.ts` (their look). `src/types.ts` is a copy of playhound's `src/plugins/types.ts`.
 
 ## License
 

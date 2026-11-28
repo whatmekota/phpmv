@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (1.0.0)
+
+For playhound 2.2.8 and newer (plugin API 7), as before; making a PMV from your clips needs playhound 2.3.2 (plugin API 9).
+
+- **A PMV from your clips.** playhound 2.3.2 keeps clips (A–B, Save as clip) and clip lists; the Clips step now has **Your clips**: all of them, or one list. Each clip lends only its own stretch: its strokes are read inside it, a piece never runs past it, and Another clip, Reshuffle, likes and bans stay inside your clips. Two clips of one video are two shots for variety. Short clips work: the cuts are kept short enough for most of them, and with few clips each comes back, the bit shown longest ago first. The step says how much video your clips add up to and warns when that's thin for the song. Saved with the project; Re-video can use your clips too. On an older playhound the step says what a newer one adds. Checked in playhound's dev server: plans from a 7-clip list and from 13 clips, reshuffled, painted, with more cuts and a pin, 100 to 228 pieces each, none outside its clip.
+- **Steer the plan without editing cuts.** **Cuts** (fewer to more, under the pace cards) halves or doubles the cut lengths everywhere. **Advanced: by part of the song** sets the drops, builds, breakdowns and the rest each **Busier**, **Calmer** or **Hold**, and **Only clips tagged** some tags there (and **Keep these** for that part only). **Paint a stretch** on the strip at the foot of the timeline for its own rule. **Pin** a cut's piece to open every drop, build or breakdown. **Reshuffle this part** gives one part other clips and leaves the rest. All of it plans again at once with locked cuts kept, holds through Reshuffle, undoes with Ctrl + Z, and is saved with the project.
+- **Timeline zoom.** Ctrl + wheel or a trackpad's pinch about the pointer, two fingers on a touch screen, buttons to zoom in and out and **Fit** the whole song; drag (or swipe) to move along, and **Follow** keeps the playhead in view while it plays. Zoomed in, it shows finer ticks, bar lines and beats over the cuts, your device's stroke bottoms and each clip's (so you can see them line up), each cut's clip, where in it and its speed, and captions at full width. Zooming moves everything by one number and only the part in view is drawn, so long songs stay smooth.
+- The plugin contract (`src/types.ts`) is playhound's API 9 copy.
+
 ## 0.9.0
 
 For playhound 2.2.8 and newer (plugin API 7), as before.
