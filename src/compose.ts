@@ -351,7 +351,8 @@ function makeGl(canvas: HTMLCanvasElement, gl: WebGLRenderingContext, log?: (...
   function draw(input: DrawInput) {
     if (fallback)
       return fallback.draw(input)
-    if (lost || gl.isContextLost())
+    // Not sized yet (the page not laid out): its pictures have nothing to draw into.
+    if (lost || gl.isContextLost() || !W || !H)
       return
     const L = input.look
     gl.bindBuffer(gl.ARRAY_BUFFER, quad)
