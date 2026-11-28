@@ -2,6 +2,7 @@ import type { PluginContext } from './types'
 import { createApp } from './app'
 import { mountPage } from './page'
 import { CSS } from './style'
+import { PLAN_CSS } from './stylePlan'
 
 /**
  * phpmv: PMVs made from your own scripted library.
@@ -27,7 +28,7 @@ import { CSS } from './style'
 const ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="M5.5 3v10M10.5 3v10"/><path d="M7.4 6.6v2.9a1 1 0 1 1-.6-.9"/></svg>'
 
 export default function activate(ctx: PluginContext) {
-  ctx.ui.style(CSS)
+  ctx.ui.style(CSS + PLAN_CSS)
   const app = createApp(ctx)
 
   ctx.ui.page({

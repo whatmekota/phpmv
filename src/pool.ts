@@ -13,9 +13,17 @@ export interface PoolFilter {
   starred: boolean
   /** The picture's shape. A video whose size isn't known yet is let through (see `needsSize`). */
   shape: 'any' | 'landscape' | 'portrait'
+  /**
+   * Where the clips come from: the library's scripted videos (by the filters
+   * above), or the user's saved clips (playhound 2.3.2), each lending only
+   * its stretch (clipPool.ts).
+   */
+  source: 'library' | 'clips'
+  /** Your clips: one clip list's id, or '' for every clip. */
+  clipList: string
 }
 
-export const NO_FILTER: PoolFilter = { tags: [], tagMode: 'any', playlist: '', folder: '', starred: false, shape: 'any' }
+export const NO_FILTER: PoolFilter = { tags: [], tagMode: 'any', playlist: '', folder: '', starred: false, shape: 'any', source: 'library', clipList: '' }
 
 /** Tags as typed: comma separated, any case. */
 export function parseTags(text: string): string[] {

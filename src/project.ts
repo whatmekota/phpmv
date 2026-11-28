@@ -4,12 +4,14 @@ import type { Cut } from './planner'
 import type { PoolFilter } from './pool'
 import type { Pace, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
+import type { Parts, Pin, Zone } from './steer'
 import { readCaptions } from './captions'
 import { FX_PRESETS, readTransitions } from './fx'
 import { inTurn } from './lanes'
 import { MAX_CLIP } from './mix'
 import { NO_FILTER } from './pool'
 import { PRESETS, presetOf, readRules } from './rules'
+import { NO_PARTS, readDensity, readParts, readPins, readZones } from './steer'
 
 /**
  * The setup form's values, and saved projects: a cut list with what made it
@@ -49,6 +51,10 @@ export interface Settings {
   vary: number
   /** Make, the device on the music: its strokes' depth and where they start; null is as playhound's Motion settings have it. */
   depth: StrokeDepth | null
+  /** Cuts: fewer (−2, four times as long) to more (2, a quarter as long) than the pace sets them (steer.ts). */
+  density: number
+  /** The song's parts (drops, builds, breakdowns, the rest): busier or calmer cuts, and which clips, in each. */
+  parts: Parts
 }
 
 /** How deep the music's strokes go, as playhound's music motion sets it. */
@@ -94,6 +100,8 @@ export const DEFAULT_SETTINGS: Settings = {
   evenClips: false,
   vary: 0,
   depth: null,
+  density: 0,
+  parts: NO_PARTS,
 }
 
 export interface Project {
@@ -116,6 +124,10 @@ export interface Project {
   cuts: Cut[]
   /** Words on the beats. */
   captions: Caption[]
+  /** Stretches painted on the timeline, each with its own rule (steer.ts). */
+  zones: Zone[]
+  /** Pieces pinned to open every drop, build or breakdown. */
+  pins: Pin[]
 }
 
 /** Projects kept; the oldest go past this. */
@@ -135,6 +147,8 @@ export function readPool(x: unknown): PoolFilter {
     folder: str(o.folder, ''),
     starred: o.starred === true,
     shape: oneOf(o.shape, ['any', 'landscape', 'portrait'] as const, 'any'),
+    source: oneOf(o.source, ['library', 'clips'] as const, 'library'),
+    clipList: str(o.clipList, ''),
   }
 }
 
@@ -162,6 +176,8 @@ export function readSettings(x: unknown): Settings {
     evenClips: o.evenClips === true,
     vary: Math.round(Math.max(0, Math.min(1, num(o.vary, d.vary))) * 100) / 100,
     depth: readDepth(o.depth),
+    density: readDensity(o.density),
+    parts: readParts(o.parts),
   }
 }
 
@@ -223,6 +239,8 @@ export function parseProject(x: unknown): Project | null {
     shots,
     cuts,
     captions: readCaptions(x.captions),
+    zones: readZones(x.zones),
+    pins: readPins(x.pins),
   }
 }
 
@@ -239,6 +257,6 @@ export function upsert(list: readonly Project[], p: Project): Project[] {
  * What makes a project what it is, as one string: its settings, its seed and
  * its planned cuts. Unsaved changes show when it differs from the saved one.
  */
-export function projectSignature(settings: Settings, seed: number, shots: readonly Cut[], captions: readonly Caption[] = []): string {
-  return JSON.stringify([settings, seed, shots.map(c => [c.video, c.start.toFixed(2), c.from.toFixed(2), c.rate.toFixed(3), c.lane ?? -1, c.panel ?? -1, c.locked ? 1 : 0]), captions])
+export function projectSignature(settings: Settings, seed: number, shots: readonly Cut[], captions: readonly Caption[] = [], zones: readonly Zone[] = [], pins: readonly Pin[] = []): string {
+  return JSON.stringify([settings, seed, shots.map(c => [c.video, c.start.toFixed(2), c.from.toFixed(2), c.rate.toFixed(3), c.lane ?? -1, c.panel ?? -1, c.locked ? 1 : 0]), captions, zones, pins])
 }

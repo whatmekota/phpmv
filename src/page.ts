@@ -17,6 +17,9 @@ import { estimateBytes } from './render'
 import { dbWords } from './loudness'
 import { MAX_CLIP } from './mix'
 import { clock } from './schedule'
+import { clipsLater, renderYourClips, sourceSwitch } from './clipsUi'
+import { densityRow, partsFold } from './steerUi'
+import { createTimelineView, W, X } from './tlZoom'
 
 /**
  * The page. A sidebar of three steps (1 the song or PMV, 2 the clips, 3 the
@@ -137,6 +140,8 @@ const ICON = {
   spark: svg('<path d="M8 1.5l1.5 4.6 4.7 1.5-4.7 1.5L8 13.8l-1.5-4.7L1.8 7.6l4.7-1.5z"/>', 16, true),
   likeSm: svg('<path d="M5.5 7.5V13.5H3V7.5zM5.5 7.5l3-5c1.2 0 1.8.8 1.5 2l-.5 2h3.3c.9 0 1.4.8 1.2 1.6l-1.3 4.6c-.2.6-.7.8-1.2.8H5.5"/>', 12),
   keys: svg('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/>'),
+  reshufflePart: svg('<path d="M1.5 3v10M14.5 3v10"/><path d="M4 5.5h3c1.5 0 2 1 2.6 2.5S11 10.5 12.5 10.5M4 10.5h2.2M10 5.5h2.5M11.3 4.2l1.3 1.3-1.3 1.3M11.3 9.2l1.3 1.3-1.3 1.3"/>'),
+  pin: svg('<path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/>'),
 }
 
 const iconBtn = (icon: string, title: string, onclick: () => void, cls = '') => {
@@ -234,14 +239,16 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   const helpBtn = iconBtn(ICON.keys, 'Keys and the timeline (?)', () => toggleHelp(), 'phpmv-ghost')
   const helpPop = h('div', { class: 'phpmv-pop phpmv-help', hidden: true },
     h('h3', {}, 'Keys'),
-    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['M', 'Mute the picked cut’s clip, everywhere it plays (the music, with no cut picked)'], ['[ ]', 'The picked cut’s clip quieter or louder'], ['Shift + M', 'Mute the music'], ['↑ ↓ or + −', 'The music louder or quieter'], ['Ctrl + Z', 'Undo the last cut or caption change'], ['Delete', 'Delete the picked caption'], ['Double-click', 'The caption row: add a caption'], ['Right-click', 'A caption: edit or delete it'], ['Ctrl + wheel', 'Zoom the timeline'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
+    ...([['Space', 'Play or pause'], ['R', 'Reshuffle (locked cuts stay)'], ['L', 'Lock or unlock the picked cut'], ['← →', 'The cut before or after'], ['U', 'More like this (the picked cut)'], ['D', 'Never this bit (the picked cut)'], ['M', 'Mute the picked cut’s clip, everywhere it plays (the music, with no cut picked)'], ['[ ]', 'The picked cut’s clip quieter or louder'], ['Shift + M', 'Mute the music'], ['↑ ↓ or + −', 'The music louder or quieter'], ['Ctrl + Z', 'Undo the last cut or caption change'], ['Delete', 'Delete the picked caption'], ['Double-click', 'The caption row: add a caption'], ['Right-click', 'A caption: edit or delete it'], ['Ctrl + wheel', 'Zoom the timeline (or pinch, or its buttons); drag it to move along'], ['?', 'This list'], ['Esc', 'Panic, as everywhere in playhound']] as const)
       .map(([k, d]) => h('div', { class: 'phpmv-key' }, h('kbd', {}, k), h('span', {}, d))),
     h('h3', { class: 'phpmv-help-h' }, 'Reading the timeline'),
     ...([['phpmv-mark-drop', 'A cut on a drop'], ['phpmv-mark-bar', 'A cut on a bar line'], ['phpmv-mark-beat', 'A cut on a beat'], ['phpmv-mark-held', 'A held shot: no beat there'], ['phpmv-mark-bar phpmv-mark-stroke', 'A dot: the cut lands as your device’s stroke bottoms out']] as const)
       .map(([cls, d]) => h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: `phpmv-mark ${cls}` })), h('span', {}, d))),
     h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend phpmv-num' }, '142 ½'), h('span', {}, 'On a clip: its strokes a minute as shown; ½ a stroke every other beat, ×2 two a beat')),
     h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-mark-loose' })), h('span', {}, 'An amber edge: its strokes are only loosely on the beat')),
-    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-mark-int' })), h('span', {}, 'The thin line at the foot: how hard each clip goes, over the music’s energy')))
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-mark-int' })), h('span', {}, 'The thin line at the foot: how hard each clip goes, over the music’s energy')),
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-legend-dev' }), h('i', { class: 'phpmv-legend-clip' })), h('span', {}, 'Zoomed in: a dot where your device’s stroke bottoms out, a tick where the clip’s does')),
+    h('div', { class: 'phpmv-key' }, h('span', { class: 'phpmv-legend' }, h('i', { class: 'phpmv-legend-zone' })), h('span', {}, 'A painted stretch: drag along the strip at the foot to paint one')))
   const brand = h('div', { class: 'phpmv-brand' }, h('span', { class: 'phpmv-brand-mark' }), h('span', {}, 'PMV maker'))
   brand.firstElementChild!.innerHTML = ICON.spark
   const head = h('header', { class: 'phpmv-head' },
@@ -370,6 +377,18 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }, 3000)
   }
   const tlWrap = h('div', { class: 'phpmv-tl-wrap' }, tlTools, timeline, tip)
+  /** Zoom, panning, following the playhead, what's drawn for the part in view, and painting stretches. */
+  const view = createTimelineView({
+    app,
+    timeline,
+    track,
+    wrap: tlWrap,
+    duration: () => duration(),
+    clock,
+    whyWords,
+    knownTags: () => libTags(),
+  })
+  tlTools.append(view.controls)
   const inspector = h('div', { class: 'phpmv-insp' })
   playerBox.append(transport)
   const stage = h('section', { class: 'phpmv-stage' }, playerBox, tlWrap, inspector)
@@ -400,13 +419,27 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     buildAll()
   }
 
+  /** The library's tags, most used first. */
+  let tagsOf: { lib: LibraryVideo[], tags: string[] } | null = null
+  function libTags(): string[] {
+    if (tagsOf?.lib !== lib) {
+      const n = new Map<string, number>()
+      for (const v of lib) {
+        if (v.hasScript)
+          v.tags.forEach(t => n.set(t, (n.get(t) ?? 0) + 1))
+      }
+      tagsOf = { lib, tags: [...n].sort((x, y) => y[1] - x[1]).map(([t]) => t) }
+    }
+    return tagsOf.tags
+  }
+
   const settings = () => app.state().settings
   /** Settings changes from the sidebar. The steps that show them are built again. */
   function set(patch: Parameters<App['setSettings']>[0]) {
     app.setSettings(patch)
     if (patch.pool)
       buildClips()
-    if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill !== undefined || patch.clipSound !== undefined || patch.vary !== undefined || patch.depth !== undefined)
+    if (patch.rules || patch.pace || patch.fx || patch.device || patch.fill !== undefined || patch.clipSound !== undefined || patch.vary !== undefined || patch.depth !== undefined || patch.density !== undefined || patch.parts)
       keepFolds(stepStyle, buildStyle)
     if (patch.beats !== undefined || patch.skip !== undefined || patch.spb !== undefined || patch.tempo !== undefined)
       buildSource()
@@ -604,11 +637,30 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     return filterPool(lib, { ...st.settings.pool, shape: 'any' }, exclude)
   }
 
+  /** How many of your clips can be used, when the pool is your clips (the foot says when there are none). */
+  let clipsUsable = 0
+  let clipsSeen = app.clipsVersion()
+  let clipsBuild = 0
   function buildClips() {
     const pool = settings().pool
     const list = poolList()
-    stepClips.replaceChildren(stepHead(2, 'Clips', list.length > 0))
     const setPool = (patch: Partial<typeof pool>) => set({ pool: { ...settings().pool, ...patch } })
+    // Your clips (playhound 2.3.2): only their stretches are cut.
+    if (app.clipsApi && pool.source === 'clips') {
+      const n = ++clipsBuild
+      const head = stepHead(2, 'Clips', clipsUsable > 0)
+      stepClips.replaceChildren(head, sourceSwitch(pool, setPool))
+      void renderYourClips(stepClips, { app, lib, setPool, thumbBg, hue: clipHue }).then((usable) => {
+        if (n !== clipsBuild)
+          return
+        if ((usable > 0) !== (clipsUsable > 0))
+          head.replaceWith(stepHead(2, 'Clips', usable > 0))
+        clipsUsable = usable
+        updateFoot()
+      })
+      return
+    }
+    stepClips.replaceChildren(stepHead(2, 'Clips', list.length > 0), ...(app.clipsApi ? [sourceSwitch(pool, setPool)] : []))
 
     // Tags as chips, with the library's tags to pick from.
     const tagCount = new Map<string, number>()
@@ -670,6 +722,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         } }, 'Try them again') : null),
       list.length ? strip : null,
       advice ? h('div', { class: `phpmv-advice phpmv-${advice.level}` }, advice.text) : null))
+    if (!app.clipsApi)
+      stepClips.append(clipsLater())
   }
 
   // ─── Step 3: the style ───────────────────────────────────────────────────
@@ -840,8 +894,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         d ? field('Strokes start at', segmented(d.anchor, [{ value: 'centre', label: 'The centre' }, { value: 'bottom', label: 'The bottom', title: 'Each stroke runs from the bottom of the range up to its depth' }], v => set({ depth: { ...d, anchor: v } }), 'Strokes start at')) : null)
     }
 
+    const steerDeps = { app, knownTags: libTags(), set }
     stepStyle.append(
-      h('div', { class: 'phpmv-sub' }, 'Pace'), cards, advanced,
+      h('div', { class: 'phpmv-sub' }, 'Pace'), cards, densityRow(steerDeps), advanced, partsFold(steerDeps),
       h('div', { class: 'phpmv-sub' }, 'Your device follows'), device, ...(strokesPart ? [strokesPart] : []),
       check(s.fill, 'Fill the frame (crop the clips)', v => set({ fill: v })),
       field('Clip sound', h('div', { class: 'phpmv-row' }, clipRange, clipVal), 'The clip on screen plays its own sound (moans and all) under the music, at this volume; the clips waiting out of sight stay silent. Off by default; past 100% it turns them up. Saved with the project, and it goes into an exported video. A clip with music of its own: pick its cut and press M to mute it, or turn it down with the slider by the cut.'),
@@ -1027,14 +1082,15 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   function updateFoot() {
     const st = app.state()
     const hasSource = st.settings.mode === 'make' ? st.songLoaded : !!st.pmv
-    const pool = poolList().length
+    const fromClips = app.clipsApi && st.settings.pool.source === 'clips'
+    const pool = fromClips ? clipsUsable : poolList().length
     let reason = ''
     if (st.busy)
       reason = st.busy.text
     else if (!hasSource)
       reason = st.settings.mode === 'make' ? 'Pick a song first (step 1).' : 'Pick a PMV first (step 1).'
     else if (!pool)
-      reason = 'No clips match: loosen the filters (step 2).'
+      reason = fromClips ? 'No clips to use: save some in playhound, or pick another list (step 2).' : 'No clips match: loosen the filters (step 2).'
     makeBtn.disabled = !!reason
     makeBtn.innerHTML = `${ICON.spark}<span>${st.cuts.length ? 'Make again' : 'Make PMV'}</span>`
     makeBtn.title = st.cuts.length ? 'Plan again with these settings (locked cuts stay)' : 'Plan the cuts and pick the clips'
@@ -1190,11 +1246,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   // ─── Timeline ────────────────────────────────────────────────────────────
   let drawnShots: readonly Cut[] | null = null
   let drawnSelected = -2
-  let pps = 12
-  let zoom = 1
+  let drawnZones: unknown = null
   const blocks = new Map<number, HTMLElement>()
   const playhead = h('div', { class: 'phpmv-playhead' })
-  let energyCanvas: HTMLCanvasElement | null = null
 
   function duration(): number {
     const st = app.state()
@@ -1206,38 +1260,28 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     const shots = st.shots
     drawnShots = shots
     blocks.clear()
-    const d = duration()
-    pps = Math.max(8, (timeline.clientWidth - 2) / Math.max(1, d)) * zoom
-    track.style.width = `${Math.ceil(d * pps)}px`
+    // Everything is placed by --pps (the zoom), so zooming moves it all without drawing it again.
+    view.layout()
     track.replaceChildren()
-    // A tick every 10 s (30 s long or zoomed out; 5 s zoomed in).
-    const every = pps > 40 ? 5 : d > 300 && pps < 6 ? 30 : 10
-    for (let t = 0; t < d; t += every)
-      track.append(h('div', { class: 'phpmv-tick', style: `left:${t * pps}px` }, clock(t)))
     const a = st.analysis
     const facts = a ? songFacts(a) : null
     if (facts) {
       for (const b of facts.builds)
-        track.append(h('div', { class: 'phpmv-build', style: `left:${b.start * pps}px;width:${(b.end - b.start) * pps}px`, title: `Build ${clock(b.start)}–${clock(b.end)}: cuts shorten and clips go harder into the drop` }))
+        track.append(h('div', { class: 'phpmv-build', style: `left:${X(b.start)};width:${W(b.end - b.start, 0)}`, title: `Build ${clock(b.start)}–${clock(b.end)}: cuts shorten and clips go harder into the drop` }))
       for (const b of facts.breakdowns)
-        track.append(h('div', { class: 'phpmv-breakdown', style: `left:${b.start * pps}px;width:${(b.end - b.start) * pps}px`, title: `Breakdown ${clock(b.start)}–${clock(b.end)}` }))
+        track.append(h('div', { class: 'phpmv-breakdown', style: `left:${X(b.start)};width:${W(b.end - b.start, 0)}`, title: `Breakdown ${clock(b.start)}–${clock(b.end)}` }))
       for (const t of facts.drops)
-        track.append(h('div', { class: 'phpmv-dropmark', style: `left:${t * pps}px`, title: `Drop at ${clock(t, true)}` }, h('span', {}, 'drop')))
-      energyCanvas = h('canvas', { 'class': 'phpmv-tl-energy', 'height': '28', 'aria-hidden': 'true' })
-      energyCanvas.style.width = `${Math.ceil(d * pps)}px`
-      track.append(energyCanvas)
-      const c = energyCanvas
-      requestAnimationFrame(() => drawEnergy(c, [], d))
+        track.append(h('div', { class: 'phpmv-dropmark', style: `left:${X(t)}`, title: `Drop at ${clock(t, true)}` }, h('span', {}, 'drop')))
     }
     // How hard each cut's clip goes, a mark over the music's energy.
     for (const c of shots) {
       if (c.intensity !== undefined && c.lane === undefined && !c.panel)
-        track.append(h('div', { class: 'phpmv-int', style: `left:${c.start * pps}px;width:${Math.max(2, (c.end - c.start) * pps - 1)}px;bottom:${2 + c.intensity * 22}px`, title: `Clip intensity ${Math.round(c.intensity * 100)}%` }))
+        track.append(h('div', { class: 'phpmv-int', style: `left:${X(c.start)};width:${W(c.end - c.start, 2, 1)};bottom:${2 + c.intensity * 22}px`, title: `Clip intensity ${Math.round(c.intensity * 100)}%` }))
     }
     // The caption row: click it to add one on the nearest beat.
     capLane = h('div', { class: 'phpmv-caplane', title: 'Double-click to add a caption here', ondblclick: (e: MouseEvent) => {
       const r = track.getBoundingClientRect()
-      addCaptionAt((e.clientX - r.left) / pps)
+      addCaptionAt((e.clientX - r.left) / view.pps())
     } })
     track.append(capLane)
     drawCaptionLane()
@@ -1246,7 +1290,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       const b = h('button', {
         'type': 'button',
         'class': `phpmv-block${c.locked ? ' phpmv-locked' : ''}${c.bars === 0 ? ' phpmv-held' : ''}${c.lane !== undefined || c.panels ? ' phpmv-run' : ''}${c.ratio > 0 && c.error >= 0.15 ? ' phpmv-loose' : ''}`,
-        'style': `left:${c.start * pps}px;width:${Math.max(3, (c.end - c.start) * pps - 1)}px;--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : c.panels ? `;--row:${c.panel ?? 0};--rows:${c.panels}` : ''}`,
+        'style': `left:${X(c.start)};width:${W(c.end - c.start, 3, 1)};--hue:${clipHue(c.video)}${c.lane !== undefined ? `;--row:${c.lane};--rows:${decks}` : c.panels ? `;--row:${c.panel ?? 0};--rows:${c.panels}` : ''}`,
         'aria-label': `${c.lane !== undefined ? `Deck ${c.lane + 1}` : c.panels ? `Panel ${(c.panel ?? 0) + 1} of ${c.panels}` : `Cut ${i + 1}`}: ${app.title(c.video)}`,
         'onclick': () => {
           leaveCaption()
@@ -1258,28 +1302,19 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         'onmousemove': (e: MouseEvent) => moveTip(e),
         'onmouseleave': () => (tip.hidden = true),
       })
-      // Its strokes a minute, where there's room to read it.
+      // Its strokes a minute, and zoomed in its clip and where in it: each shows once the cut is wide enough to read it.
       const label = rateLabel(c)
-      if (label && (c.end - c.start) * pps >= 34)
+      if (label)
         b.append(h('span', { class: 'phpmv-rate phpmv-num' }, label))
+      b.append(h('span', { class: 'phpmv-btitle' }, app.title(c.video)), h('span', { class: 'phpmv-bmeta phpmv-num' }, `${clock(c.from)} · ${c.rate.toFixed(2)}×${c.locked ? ' · locked' : ''}`))
       thumbBg(b, c.video)
       blocks.set(i, b)
       track.append(b)
     })
-    // The cuts as shown (every flash cut too): a mark for each, by why it's there.
-    const marks = h('div', { class: 'phpmv-marks' })
-    let lastMark = -1
-    for (const c of st.cuts) {
-      if (!c.why || c.start - lastMark < 1e-3)
-        continue
-      lastMark = c.start
-      // Too dense to tell apart: the drops and the bar lines only.
-      if (c.why === 'beat' && (c.end - c.start) * pps < 3)
-        continue
-      marks.append(h('i', { class: `phpmv-mark phpmv-mark-${c.why}${c.onStroke ? ' phpmv-mark-stroke' : ''}`, style: `left:${c.start * pps}px`, title: `${clock(c.start, true)}: ${whyWords(c)}` }))
-    }
-    track.append(marks)
+    // The cuts' marks, the ticks, the beats and the energy are the view's, drawn for the part in view.
     track.append(playhead)
+    view.attach()
+    drawnZones = st.zones
     drawFlags()
     drawnCaps = st.captions
     const summary = summaryWords(planSummary(shots, st.cuts))
@@ -1287,6 +1322,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     toolHint.title = summary ? `${summary}. How the plan came out: strokes within a twentieth of a period of the beat, the clips’ mean speed change, videos used, pieces shown twice, cuts landing on a stroke of your device. ${CAPTION_HINT}` : ''
     if (!shots.length)
       track.append(h('div', { class: 'phpmv-muted phpmv-empty' }, facts ? 'The cuts show here over the song’s energy, drops marked.' : 'The cuts show here once you make a PMV.'))
+    view.syncButtons()
     drawnSelected = -2
   }
 
@@ -1354,25 +1390,11 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     tip.style.top = `${Math.max(0, e.clientY - box.top - 110)}px`
   }
 
-  // Ctrl + wheel zooms, keeping the time under the pointer where it is.
-  timeline.addEventListener('wheel', (e) => {
-    lastScroll = performance.now()
-    if (!e.ctrlKey || !drawnShots?.length)
-      return
-    e.preventDefault()
-    const rect = timeline.getBoundingClientRect()
-    const at = (timeline.scrollLeft + e.clientX - rect.left) / pps
-    zoom = Math.max(1, Math.min(16, zoom * (e.deltaY < 0 ? 1.25 : 0.8)))
-    drawTimeline()
-    drawInspector()
-    timeline.scrollLeft = at * pps - (e.clientX - rect.left)
-  }, { passive: false })
-
   function scrollTo(i: number) {
     const c = app.state().shots[i]
     if (!c)
       return
-    const x = c.start * pps
+    const x = c.start * view.pps()
     if (x < timeline.scrollLeft || x > timeline.scrollLeft + timeline.clientWidth - 60)
       timeline.scrollLeft = Math.max(0, x - 80)
   }
@@ -1451,6 +1473,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
           act(ICON.shuffle1, 'Another clip', 'Another clip for this cut', () => void app.another(i)),
           act(ICON.playFrom, 'Play from here', 'Play from this cut (double-click it on the timeline)', () => app.playFrom(i))),
         group(
+          act(ICON.reshufflePart, 'Reshuffle this part', `Other clips for ${partWords(c)}; the rest stay`, () => void app.reshufflePart(c.start + 0.01)),
+          act(ICON.pin, 'Pin', pinTitle(c), () => pinMenu(i, c), isPinned(c), 'phpmv-pin')),
+        group(
           act(ICON.up, 'More like this', app.liked(i) ? 'You like this piece: it comes up more in later plans (U adds more)' : 'More like this: this video, and this piece of it, come up more in later plans (U)', () => void app.like(i), app.liked(i), 'phpmv-like'),
           act(ICON.down, 'Never this bit', 'Never this bit: leave this piece out from now on, and swap it now (D)', () => void app.ban(i), false, 'phpmv-ban')),
         sound,
@@ -1464,6 +1489,39 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
           act(ICON.open, 'Source', 'Play this clip’s video in playhound’s player, from here (stops the PMV)', () => void app.openSource(c.video, c.from)))),
       iconBtn(ICON.next, 'The cut after (→)', () => move(1), 'phpmv-ghost phpmv-nav'))
   }
+
+  /** The part "Reshuffle this part" would plan again around a cut, in words. */
+  function partWords(c: Cut): string {
+    const p = app.partAround(c.start + 0.01)
+    const names: Record<string, string> = { drop: 'this drop', build: 'this build', breakdown: 'this breakdown', zone: 'this painted stretch', other: 'this part of the song' }
+    return `${names[p.kind]} (${clock(p.start)}–${clock(p.end)})`
+  }
+  const isPinned = (c: Cut) => app.state().pins.some(p => p.video === c.video && Math.abs(p.from - c.from) < 1)
+  function pinTitle(c: Cut): string {
+    const p = app.state().pins.filter(x => x.video === c.video && Math.abs(x.from - c.from) < 1)
+    return p.length ? `Pinned: opens every ${p.map(x => x.part).join(' and ')}. Click to change` : 'Pin this piece to open every drop, build or breakdown'
+  }
+  /** Pin: which part this piece opens, every time; or unpin it. */
+  const pinPop = h('div', { class: 'phpmv-pop phpmv-capmenu phpmv-pinmenu', hidden: true })
+  function pinMenu(i: number, c: Cut) {
+    const kinds = new Set(app.partSpans().map(s => s.kind))
+    const words = { drop: 'Open every drop', build: 'Open every build', breakdown: 'Open every breakdown' } as const
+    const pinned = app.state().pins.filter(x => x.video === c.video && Math.abs(x.from - c.from) < 1)
+    const items = (['drop', 'build', 'breakdown'] as const).filter(k => kinds.has(k)).map(k => h('button', { type: 'button', class: `phpmv-menu-item${pinned.some(x => x.part === k) ? ' phpmv-on' : ''}`, onclick: () => {
+      pinPop.hidden = true
+      const had = pinned.find(x => x.part === k)
+      void (had ? app.unpin(had.id) : app.pin(i, k))
+    } }, `${pinned.some(x => x.part === k) ? '✓ ' : ''}${words[k]} with this`))
+    pinPop.replaceChildren(...(items.length ? items : [h('div', { class: 'phpmv-hint phpmv-pin-none' }, 'This song has no drops, builds or breakdowns to pin to.')]))
+    const box = tlWrap.getBoundingClientRect()
+    const btn = inspector.querySelector<HTMLElement>('.phpmv-pin')?.getBoundingClientRect()
+    // Over the button: the inspector sits at the foot of the page.
+    pinPop.style.left = `${Math.max(0, Math.min(box.width - 220, (btn?.left ?? box.left) - box.left))}px`
+    pinPop.style.top = 'auto'
+    pinPop.style.bottom = `${box.bottom - (btn?.top ?? box.bottom) + 6}px`
+    pinPop.hidden = false
+  }
+  tlWrap.append(pinPop)
 
   // ─── Captions ────────────────────────────────────────────────────────────
   let selCaption: string | null = null
@@ -1535,11 +1593,11 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       return
     const st = app.state()
     drawnCaps = st.captions
-    capLane.replaceChildren(...st.captions.map(c => h('button', {
+    capLane.replaceChildren(...st.captions.map((c, k) => h('button', {
       'type': 'button',
       'class': `phpmv-capchip${c.id === selCaption ? ' phpmv-sel' : ''}`,
       'data-id': c.id,
-      'style': `left:${c.at * pps}px`,
+      'style': `left:${X(c.at)};--room:${Math.max(0.1, (st.captions[k + 1]?.at ?? c.at + 30) - c.at).toFixed(2)}`,
       'title': `${c.text} at ${clock(c.at, true)}`,
       'onclick': (e: MouseEvent) => {
         e.stopPropagation()
@@ -1698,6 +1756,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       helpPop.hidden = true
     if (!capMenu.hidden && !capMenu.contains(t))
       capMenu.hidden = true
+    if (!pinPop.hidden && !pinPop.contains(t) && !(t instanceof Element && t.closest('.phpmv-pin')))
+      pinPop.hidden = true
     // Clicked away from a caption being written, still empty: it goes.
     if (selCaption && !inspector.contains(t) && !(capLane?.contains(t)) && !capMenu.contains(t) && !app.state().captions.find(x => x.id === selCaption)?.text.trim()) {
       leaveCaption()
@@ -1720,6 +1780,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   }
 
   let lastAnalysis: unknown = null
+  let drawnPins: unknown = null
   let libSeen = app.libraryVersion()
   function update() {
     const st = app.state()
@@ -1750,6 +1811,18 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       lastAnalysis = st.analysis
       buildClips()
       drawnShots = null
+    }
+    // A clip saved, or a list changed, in playhound while the page is open.
+    if (clipsSeen !== app.clipsVersion()) {
+      clipsSeen = app.clipsVersion()
+      buildClips()
+    }
+    // A stretch painted or a piece pinned: the strip shows them, and Advanced: by part of the song lists them.
+    if (drawnZones !== st.zones || drawnPins !== st.pins) {
+      drawnZones = st.zones
+      drawnPins = st.pins
+      view.drawZones()
+      keepFolds(stepStyle, buildStyle)
     }
     buildHeadProject()
     buildGuide()
@@ -1806,7 +1879,6 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }
   }
 
-  let lastScroll = 0
   let raf = requestAnimationFrame(function frame() {
     raf = requestAnimationFrame(frame)
     const p = player.state()
@@ -1816,24 +1888,22 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
       seek.value = String(p.duration ? Math.round((p.time / p.duration) * 1000) : 0)
       fillRange(seek)
     }
-    const x = p.time * pps
+    const x = p.time * view.pps()
     playhead.style.transform = `translateX(${x}px)`
-    // Keep the playhead in view while playing, unless the user just scrolled.
-    if (p.playing && performance.now() - lastScroll > 3000) {
-      const left = timeline.scrollLeft
-      if (x < left || x > left + timeline.clientWidth - 40)
-        timeline.scrollLeft = Math.max(0, x - 80)
-    }
+    // Keep the playhead in view while playing (Follow), unless the user just moved the view.
+    view.follow(x, p.playing)
   })
-  timeline.addEventListener('pointerdown', () => (lastScroll = performance.now()))
 
   const unsubscribe = app.onChange(update)
   // Narrow: the sidebar goes above the picture.
   const ro = new ResizeObserver(() => {
     root.classList.toggle('phpmv-narrow', root.clientWidth < 1100)
     root.classList.toggle('phpmv-phone', root.clientWidth < 620)
-    if (drawnShots)
-      drawTimeline()
+    if (drawnShots) {
+      view.layout()
+      view.redraw()
+      view.syncButtons()
+    }
     drawInspector()
   })
   ro.observe(root)
@@ -1844,6 +1914,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   return () => {
     cancelAnimationFrame(raf)
+    view.destroy()
     unsubscribe()
     ro.disconnect()
     document.removeEventListener('keydown', onKey, true)

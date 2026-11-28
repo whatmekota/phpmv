@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import { ACHIEVEMENTS, createPlayWatch, emptyFeats, madeKey, readFeats, standing } from '../src/achievements.ts'
 import { DEFAULT_SETTINGS } from '../src/project.ts'
 
-const project = (o: Partial<Project>): Project => ({ v: 1, id: 'p', name: 'p', savedAt: 1, settings: DEFAULT_SETTINGS, seed: 1, song: null, pmv: null, duration: 60, shots: [], cuts: [], captions: [], ...o })
+const project = (o: Partial<Project>): Project => ({ v: 1, id: 'p', name: 'p', savedAt: 1, settings: DEFAULT_SETTINGS, seed: 1, song: null, pmv: null, duration: 60, shots: [], cuts: [], captions: [], zones: [], pins: [], ...o })
 
 describe('achievements', () => {
   it('are well formed', () => {
