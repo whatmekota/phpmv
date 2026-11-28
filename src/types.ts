@@ -196,7 +196,7 @@ export type PageDef = PanelDef
  * as `plugin:<id>`.
  */
 export type StageView
-  = | 'player' | 'library' | 'playlists'
+  = | 'player' | 'library' | 'playlists' | 'clips'
     | 'wall' | 'slideshow'
     | 'eroscripts' | 'organizer' | 'stats'
     | `plugin:${string}`
@@ -279,7 +279,7 @@ export interface LibraryVideo {
 export interface LibraryVideoInfo {
   tags: string[]
   sourceUrl: string | null
-  /** From the script's metadata, when it has some. */
+  /** As set in its info (by hand, a download or library.setCreator), else from the script's metadata. */
   creator: string | null
   /** The script files paired with it, by name. */
   scriptFiles: string[]
@@ -635,6 +635,37 @@ export interface PictureEffects {
   opacity?: number
 }
 
+/**
+ * A saved clip (library.clips, API 9): a stretch of one library video, as
+ * the Clips view keeps it.
+ */
+export interface LibraryClip {
+  id: string
+  /**
+   * The library video it is a stretch of: its id in library.list(), to pass
+   * to library.scripts, open, strokes… A clip can outlive its video (moved
+   * out of the library folder); then no video in the list has this id.
+   */
+  videoId: string
+  /** What the user called it (the script's chapter, or its range, by default). */
+  label: string
+  /** Video seconds; end after start. */
+  start: number
+  end: number
+  /** ms since epoch. */
+  createdAt: number
+}
+
+/** A list of clips (library.clipLists, API 9). */
+export interface LibraryClipList {
+  id: string
+  name: string
+  /** Its clips' ids (LibraryClip.id), in play order. */
+  clipIds: string[]
+  /** ms since epoch. */
+  createdAt: number
+}
+
 /** One axis of a library video's scripts (library.scripts). */
 export interface LibraryScript {
   /** The TCode channel it drives: L0 (stroke), R0 (twist), V0 (vibrate)… */
@@ -893,6 +924,13 @@ export interface PluginContext {
     /** Set (or clear, with null) the link a video came from, an http(s) URL (permission `library-edit`). False if it isn't in the library. */
     setSource: (videoId: string, url: string | null) => Promise<boolean>
     /**
+     * Set (or clear, with null) who made a video's script, as its info shows
+     * it and library search finds it (permission `library-edit`; API 8). It
+     * stands in for what the script's own metadata says. False if the video
+     * isn't in the library.
+     */
+    setCreator: (videoId: string, name: string | null) => Promise<boolean>
+    /**
      * Add videos from another app (permission `library-source`). They show
      * in the library with the source's name, play like any video (streamed),
      * work in the queue and playlists, and go when the plugin is switched
@@ -928,6 +966,16 @@ export interface PluginContext {
      * stroke script.
      */
     strokes: (videoId: string) => Promise<StrokeProfile | null>
+    /**
+     * The user's clips, newest first (API 9): stretches of library videos
+     * saved from the player's A–B loop, as the Clips view lists them. Copies:
+     * read again after onClipsChange.
+     */
+    clips: () => Promise<LibraryClip[]>
+    /** The user's clip lists, in the Clips view's order, each its clips' ids in play order (API 9). */
+    clipLists: () => Promise<LibraryClipList[]>
+    /** When a clip or a clip list is added, changed or deleted (API 9). */
+    onClipsChange: (fn: () => void) => () => void
   }
   /** What plays. */
   playback: {
@@ -1157,7 +1205,8 @@ export interface PluginContext {
   files: {
     /**
      * Save a file where the user picks: the save dialog, a download in a
-     * browser without one, the share sheet on Android. Call it from a click.
+     * browser without one, Android's Save as screen in the Android app.
+     * Call it from a click.
      * Resolves false if the user cancelled.
      */
     save: (name: string, data: Blob | string | Uint8Array, opts?: { mime?: string }) => Promise<boolean>

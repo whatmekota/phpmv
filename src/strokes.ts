@@ -292,6 +292,33 @@ export interface ClipProfile {
   pos: Uint8Array
   /** Portrait picture, when known: for split-screen panels. */
   portrait?: boolean
+  /**
+   * A clips pool (clipPool.ts): the stretches of the video that may be
+   * shown, seconds, sorted and apart. Only strokes inside them are kept,
+   * and a piece never runs out of the one it starts in. None: all of it.
+   */
+  windows?: { start: number, end: number }[]
+  /** With windows: which one each stroke is in. */
+  winOf?: number[]
+}
+
+/**
+ * Where a piece starting on stroke j may run, seconds of the clip: its
+ * window in a clips pool, else the whole clip (short of its last moment).
+ */
+export function roomOf(clip: Pick<ClipProfile, 'duration' | 'windows' | 'winOf'>, j: number): { lo: number, hi: number } {
+  const w = clip.windows?.[clip.winOf?.[j] ?? -1]
+  return w ? { lo: w.start, hi: Math.min(w.end, clip.duration) } : { lo: 0, hi: clip.duration - 0.1 }
+}
+
+/** For each stroke, the last stroke of the unbroken chain it starts (strokes back to back, deep enough). */
+export function chainEnds(strokes: readonly Stroke[]): number[] {
+  const chainEnd = Array.from<number>({ length: strokes.length })
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    const next = strokes[i + 1]
+    chainEnd[i] = next && touches(strokes[i], next) && next.amp >= 15 && strokes[i].amp >= 15 ? chainEnd[i + 1] : i
+  }
+  return chainEnd
 }
 
 /** Read a clip's stroke script into what the planner needs. */
@@ -299,11 +326,7 @@ export function profileClip(id: string, actions: readonly Action[], durationS: n
   const clean = cleanActions(actions)
   const strokes = strokesOf(clean, { minAmp: 10 })
   const runs = runsOf(strokes)
-  const chainEnd = Array.from<number>({ length: strokes.length })
-  for (let i = strokes.length - 1; i >= 0; i--) {
-    const next = strokes[i + 1]
-    chainEnd[i] = next && touches(strokes[i], next) && next.amp >= 15 && strokes[i].amp >= 15 ? chainEnd[i + 1] : i
-  }
+  const chainEnd = chainEnds(strokes)
   const scriptEnd = clean.length ? clean[clean.length - 1].at / 1000 : 0
   const duration = durationS && durationS > 0 ? durationS : scriptEnd
   const at = Int32Array.from(clean, a => a.at)
@@ -355,11 +378,7 @@ export function profileFromStrokes(id: string, host: HostStrokes, durationS: num
       strokes.push({ start: startMs / 1000, end: s.end / 1000, amp: s.depth, pos: bottom })
   }
   const runs = runsOf(strokes)
-  const chainEnd = Array.from<number>({ length: strokes.length })
-  for (let i = strokes.length - 1; i >= 0; i--) {
-    const next = strokes[i + 1]
-    chainEnd[i] = next && touches(strokes[i], next) && next.amp >= 15 && strokes[i].amp >= 15 ? chainEnd[i + 1] : i
-  }
+  const chainEnd = chainEnds(strokes)
   const duration = durationS && durationS > 0 ? durationS : host.duration / 1000
   return { id, duration, strokes, runs, chainEnd, at: Int32Array.from(at), pos: Uint8Array.from(pos) }
 }

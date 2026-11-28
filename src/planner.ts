@@ -28,6 +28,11 @@ import { colorCost, isBanned, matchCost, prefCost } from './taste'
  *   enough pieces never repeats one, and a small pool repeats the piece
  *   shown longest ago that lands on the beat, rather than putting in a
  *   fresh one that doesn't.
+ *
+ * In a clips pool (clipPool.ts) each stretch a clip lends counts as one for
+ * variety, as a video does otherwise: two clips of one long video are two
+ * shots, not one shown twice. Pieces shown before are still told by the
+ * video and its time, so a stretch saved twice isn't fresh twice.
  */
 
 export interface Cut {
@@ -101,6 +106,12 @@ export interface PlanInput {
   /** Likes and bans, and the key they use for a video (its fingerprint, or its id). */
   prefs?: Prefs
   keyOf?: (video: string) => string
+  /**
+   * A pool of its own for some slots, by slot index: the clips a section's
+   * or a painted stretch's rule lets in, or the one piece pinned there.
+   * When nothing in it fits at all, the whole pool is tried.
+   */
+  slotPools?: readonly (readonly ClipProfile[] | null | undefined)[]
 }
 
 /** Up to this much cost for a cut joining the one before badly (at full weight). */
@@ -164,17 +175,62 @@ const reuseBase = (fresh: number | undefined) => REUSE_LEAST + (REUSE_MOST - REU
 interface Used { from: number, to: number, index: number }
 
 interface State {
+  /** Pieces shown, by video. */
   used: Map<string, Used[]>
+  /** When each unit of variety (a video, or a clip's stretch) was last shown, and how often. */
   lastAt: Map<string, number>
   count: Map<string, number>
+  /** A cut's unit of variety. */
+  unit: (c: { video: string, from: number }) => string
+}
+
+/** A clip's stretch as a unit of variety. */
+const stretchUnit = (video: string, w: { start: number }) => `${video}@${w.start.toFixed(2)}`
+
+/** The unit of variety a run belongs to: its video, or the stretch it is in. */
+function runUnit(clip: ClipProfile, run: Run): string {
+  const w = clip.windows?.[clip.winOf?.[run.from] ?? -1]
+  return w ? stretchUnit(clip.id, w) : clip.id
+}
+
+/** How many units of variety a pool has: its videos, a clips pool's stretches with action in them. */
+const unitCache = new WeakMap<readonly ClipProfile[], number>()
+function unitCount(clips: readonly ClipProfile[]): number {
+  let n = unitCache.get(clips)
+  if (n === undefined) {
+    const set = new Set<string>()
+    for (const c of clips) {
+      if (!c.windows)
+        set.add(c.id)
+      for (const r of c.windows ? c.runs : [])
+        set.add(runUnit(c, r))
+    }
+    n = set.size
+    unitCache.set(clips, n)
+  }
+  return n
+}
+
+function newState(clips: readonly ClipProfile[]): State {
+  return {
+    used: new Map(),
+    lastAt: new Map(),
+    count: new Map(),
+    unit(c) {
+      const p = clipById(clips, c.video)
+      const w = p?.windows?.find(x => c.from >= x.start - 0.05 && c.from < x.end)
+      return w ? stretchUnit(c.video, w) : c.video
+    },
+  }
 }
 
 function remember(st: State, cut: Cut, index: number) {
   const list = st.used.get(cut.video) ?? []
   list.push({ from: cut.from, to: cut.from + sourceSpan(cut), index })
   st.used.set(cut.video, list)
-  st.lastAt.set(cut.video, Math.max(st.lastAt.get(cut.video) ?? -Infinity, index))
-  st.count.set(cut.video, (st.count.get(cut.video) ?? 0) + 1)
+  const u = st.unit(cut)
+  st.lastAt.set(u, Math.max(st.lastAt.get(u) ?? -Infinity, index))
+  st.count.set(u, (st.count.get(u) ?? 0) + 1)
 }
 
 /** Take a cut back out of what was shown (a panel dropped again). */
@@ -183,7 +239,8 @@ function forget(st: State, cut: Cut, index: number) {
   const at = list?.findIndex(u => u.index === index && u.from === cut.from) ?? -1
   if (list && at >= 0)
     list.splice(at, 1)
-  st.count.set(cut.video, Math.max(0, (st.count.get(cut.video) ?? 1) - 1))
+  const u = st.unit(cut)
+  st.count.set(u, Math.max(0, (st.count.get(u) ?? 1) - 1))
 }
 
 function overlaps(st: State, video: string, from: number, to: number): boolean {
@@ -222,10 +279,10 @@ function usedShare(st: State, video: string, from: number, to: number): number {
   return Math.min(1, sum / Math.max(0.1, to - from))
 }
 
-/** What choosing this video for cut `index` costs in variety. */
-function varietyCost(st: State, video: string, index: number, poolSize: number): number {
+/** What choosing this unit (a video, or a clip's stretch) for cut `index` costs in variety. */
+function varietyCost(st: State, unit: string, index: number, poolSize: number): number {
   let cost = 0
-  const last = st.lastAt.get(video)
+  const last = st.lastAt.get(unit)
   const window = Math.min(RECENT, Math.max(1, poolSize - 1))
   if (last !== undefined) {
     const d = Math.abs(index - last)
@@ -233,7 +290,7 @@ function varietyCost(st: State, video: string, index: number, poolSize: number):
       cost += (W_RECENT * (window - d + 1)) / window
   }
   const fair = index / Math.max(1, poolSize)
-  cost += W_OVERUSE * Math.max(0, (st.count.get(video) ?? 0) - fair)
+  cost += W_OVERUSE * Math.max(0, (st.count.get(unit) ?? 0) - fair)
   return Math.min(VARIETY_MOST, cost)
 }
 
@@ -271,13 +328,17 @@ function pickFor(
   rand: () => number,
   avoid?: { video: string, from: number },
   prev?: Cut | null,
+  whole = false,
 ): Cut | null {
   const slot = input.slots[index]
   const target = input.targets[index]
+  // This slot's own pool (a section's rule, a pin), when it has one.
+  const own = whole ? null : input.slotPools?.[index]
+  const base = own?.length ? own : input.clips
   // A split-screen panel wants a portrait clip, when there are any.
-  const portrait = slot.panels ? input.clips.filter(c => c.portrait) : []
-  const clips = portrait.length ? portrait : input.clips
-  const poolSize = clips.length
+  const portrait = slot.panels ? base.filter(c => c.portrait) : []
+  const clips = portrait.length ? portrait : base
+  const poolSize = unitCount(clips)
   // Under a speed ramp the fit works in warped time: the targets and the
   // slot's end as the clip's clock sees them, so its strokes still land on the beat.
   const ramp = slot.ramp
@@ -302,11 +363,19 @@ function pickFor(
   // Shortlist runs by a quick estimate; a run mostly shown already is dearer.
   const short: { clip: ClipProfile, run: Run, score: number, variety: number }[] = []
   for (const clip of clips) {
-    if (banned.has(clip.id) && poolSize > banned.size)
+    const isWhole = !clip.windows
+    if (isWhole && banned.has(clip.id) && poolSize > banned.size)
       continue
-    const variety = varietyCost(st, clip.id, index, poolSize)
+    let variety = isWhole ? varietyCost(st, clip.id, index, poolSize) : 0
     const seen = st.used.has(clip.id)
     for (const run of clip.runs) {
+      // A clips pool: each stretch is a unit of its own.
+      if (!isWhole) {
+        const unit = runUnit(clip, run)
+        if (banned.has(unit) && poolSize > banned.size)
+          continue
+        variety = varietyCost(st, unit, index, poolSize)
+      }
       let est = Infinity
       if (options.length) {
         for (const opt of options)
@@ -374,6 +443,9 @@ function pickFor(
     }
     return best!.cut
   }
+  // Nothing in the slot's own pool fits: the whole pool.
+  if (own?.length)
+    return pickFor(index, input, st, banned, rand, avoid, prev, true)
   return fallback(index, input, st, banned, rand)
 }
 
@@ -385,19 +457,26 @@ function pickFor(
 function fallback(index: number, input: PlanInput, st: State, banned: ReadonlySet<string>, rand: () => number): Cut | null {
   const slot = input.slots[index]
   const dur = slot.end - slot.start
-  const clips = input.clips.filter(c => c.duration > 0.5 && (!banned.has(c.id) || input.clips.length <= banned.size))
-  if (!clips.length)
+  // Each clip as a whole, or each of its stretches in a clips pool.
+  const spans = input.clips
+    .flatMap(c => (c.windows ?? [{ start: 0, end: c.duration - 0.1 }]).map(w => ({ c, w, unit: c.windows ? stretchUnit(c.id, w) : c.id })))
+    .filter(x => x.w.end - x.w.start > 0.4)
+  const units = new Set(spans.map(x => x.unit)).size
+  const open = spans.filter(x => !banned.has(x.unit) || units <= banned.size)
+  if (!open.length)
     return null
-  const scored = clips.map(c => ({ c, score: varietyCost(st, c.id, index, input.clips.length) + rand() * 0.5 }))
+  // The least shown first, and one long enough for the cut before one that isn't.
+  const scored = open.map(x => ({ ...x, score: varietyCost(st, x.unit, index, units) + (x.w.end - x.w.start < dur * 0.5 ? 2 : 0) + rand() * 0.5 }))
   scored.sort((a, b) => a.score - b.score)
-  const clip = scored[0].c
-  const rate = Math.max(0.5, Math.min(1, (clip.duration - 0.2) / dur))
-  const room = Math.max(0, clip.duration - 0.2 - dur * rate)
+  const { c: clip, w } = scored[0]
+  const len = w.end - w.start - 0.1
+  const rate = Math.max(0.5, Math.min(1, len / dur))
+  const room = Math.max(0, len - dur * rate)
   return {
     start: slot.start,
     end: slot.end,
     video: clip.id,
-    from: rand() * room,
+    from: w.start + rand() * room,
     rate,
     bars: slot.bars,
     ratio: 0,
@@ -408,16 +487,16 @@ function fallback(index: number, input: PlanInput, st: State, banned: ReadonlySe
   }
 }
 
-/** The videos within `span` slots either side: not to be shown again so soon. */
-function bannedAround(cuts: readonly (Cut | null | undefined)[], index: number, span = 1): Set<string> {
+/** The videos (a clips pool's stretches) within `span` slots either side: not to be shown again so soon. */
+function bannedAround(st: State, cuts: readonly (Cut | null | undefined)[], index: number, span = 1): Set<string> {
   const banned = new Set<string>()
   for (let d = 1; d <= span; d++) {
     const prev = cuts[index - d]
     const next = cuts[index + d]
     if (prev)
-      banned.add(prev.video)
+      banned.add(st.unit(prev))
     if (next)
-      banned.add(next.video)
+      banned.add(st.unit(next))
   }
   return banned
 }
@@ -459,7 +538,7 @@ function offBeat(input: PlanInput, i: number, c: Cut): boolean {
 /** A clip segment for every slot. Slots no clip can fill are left out (with an empty pool, all of them). */
 export function plan(input: PlanInput): Cut[] {
   const rand = rng(input.seed)
-  const st: State = { used: new Map(), lastAt: new Map(), count: new Map() }
+  const st = newState(input.clips)
   const cuts = lockedBySlot(input)
   cuts.forEach((c, i) => {
     if (c)
@@ -468,7 +547,7 @@ export function plan(input: PlanInput): Cut[] {
   const slots = input.slots
   for (let i = 0; i < slots.length; i++) {
     if (!cuts[i]) {
-      let c = pickFor(i, input, st, bannedAround(cuts, i, input.repeatAfter), rand, undefined, cuts[i - 1])
+      let c = pickFor(i, input, st, bannedAround(st, cuts, i, input.repeatAfter), rand, undefined, cuts[i - 1])
       // A panel that came out off the beat (a small pool, most of it kept
       // for the panels around): any video but the ones beside it, the cut
       // before's included. On the beat matters more than a new face.
@@ -476,7 +555,7 @@ export function plan(input: PlanInput): Cut[] {
         const beside = new Set<string>()
         for (let j = i - 1; j >= 0 && slots[j].start === slots[i].start; j--) {
           if (cuts[j])
-            beside.add(cuts[j]!.video)
+            beside.add(st.unit(cuts[j]!))
         }
         const again = pickFor(i, input, st, beside, rand, undefined, cuts[i - 1])
         if (again && !offBeat(input, i, again))
@@ -520,12 +599,12 @@ export function repick(input: PlanInput, cuts: readonly Cut[], index: number, at
   if (slotIndex < 0)
     return null
   const rand = rng((input.seed ^ Math.imul(index + 1, 0x9E3779B1) ^ Math.imul(attempt + 1, 0x85EBCA6B)) >>> 0)
-  const st: State = { used: new Map(), lastAt: new Map(), count: new Map() }
+  const st = newState(input.clips)
   cuts.forEach((c, i) => {
     if (i !== index)
       remember(st, c, slotOf(c))
   })
-  const banned = bannedAround(cuts, index, input.repeatAfter)
+  const banned = bannedAround(st, cuts, index, input.repeatAfter)
   const current = cuts[index]
   const c = pickFor(slotIndex, input, st, banned, rand, { video: current.video, from: current.from }, cuts[index - 1])
   return c ? { ...c, locked: current.locked } : null

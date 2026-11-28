@@ -1,7 +1,7 @@
 import type { Slot } from './cuts'
 import type { ClipProfile, Run } from './strokes'
 import type { TargetOption } from './targets'
-import { median, strokeSpeed } from './strokes'
+import { median, roomOf, strokeSpeed } from './strokes'
 import { intensityOf } from './taste'
 
 /**
@@ -117,7 +117,7 @@ export function fitHeld(clip: ClipProfile, j: number, slot: Slot, o: FitOptions 
     return null
   const dur = slot.end - slot.start
   const from = s.start
-  if (from + dur > clip.duration - 0.1)
+  if (from + dur > roomOf(clip, j).hi)
     return null
   const end = clip.chainEnd[j]
   const active = Math.min(1, (clip.strokes[end].end - from) / dur)
@@ -165,11 +165,13 @@ export function fitStroke(clip: ClipProfile, j: number, slot: Slot, opt: TargetO
   const rate = n.rate
   const lead = times[0] - slot.start
   const from = strokes[j].start - lead * rate
-  if (from < 0)
+  // Within the clip, or within its stretch in a clips pool.
+  const room = roomOf(clip, j)
+  if (from < room.lo - ROOM_SLACK_S)
     return null
   const dur = slot.end - slot.start
   const srcEnd = from + dur * rate
-  if (srcEnd > clip.duration - 0.1)
+  if (srcEnd > room.hi + (clip.windows ? ROOM_SLACK_S : 0))
     return null
 
   // How far the clip's bottoms land from the targets once played at `rate`.
@@ -193,6 +195,11 @@ export function fitStroke(clip: ClipProfile, j: number, slot: Slot, opt: TargetO
   return { stroke: j, option: optIndex, rate, from, cost, ratio: opt.ratio, spm: (60 * rate) / period, error, intensity: ic.x, taste: ic.cost }
 }
 
+/** A piece may start or end this far past its clip's stretch (an A–B mark is a frame or two off a stroke). */
+const ROOM_SLACK_S = 0.04
+/** A run whose stretch is too short for the cut (a clips pool): behind every run that has room. */
+const W_NO_ROOM = 5
+
 /**
  * A quick guess at how well a run could fit an option, from its median
  * period alone: used to pick the few runs worth a close look.
@@ -215,6 +222,9 @@ export function estimateRun(clip: ClipProfile, run: Run, slot: Slot, opt: Target
   }
   if (reach < dur * rate)
     cost += W_STILL * (1 - reach / (dur * rate))
+  // A clips pool: the cut has to fit in what's left of the run's stretch, even played at the slowest the nudge allows.
+  if (clip.windows && roomOf(clip, run.from).hi - run.start < dur * (1 - o.maxNudge))
+    cost += W_NO_ROOM
   return cost
 }
 

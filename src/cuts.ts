@@ -2,6 +2,7 @@ import type { Knot } from './ramps'
 import type { Rules } from './rules'
 import type { MusicAnalysis, MusicSection } from './types'
 import { beatsFor, PRESETS } from './rules'
+import { shiftBeats } from './steer'
 import { median } from './strokes'
 
 /**
@@ -303,9 +304,9 @@ function slotOf(a: MusicAnalysis, intensity: number[], start: number, end: numbe
   return { start, end, beats, beatPeriod, energy, inGap, bars: inGap ? 0 : bars }
 }
 
-/** Split [start, end) into near-equal held shots no longer than MAX_HELD_S. */
-function held(a: MusicAnalysis, intensity: number[], start: number, end: number): Slot[] {
-  const parts = Math.max(1, Math.ceil((end - start) / MAX_HELD_S))
+/** Split [start, end) into near-equal held shots no longer than `most` seconds (MAX_HELD_S). */
+function held(a: MusicAnalysis, intensity: number[], start: number, end: number, most = MAX_HELD_S): Slot[] {
+  const parts = Math.max(1, Math.ceil((end - start) / most))
   const out: Slot[] = []
   for (let p = 0; p < parts; p++) {
     const s = start + ((end - start) * p) / parts
@@ -382,17 +383,33 @@ function beatUnits(a: MusicAnalysis, intensity: number[]): Bar[] {
 /** How many beats a unit holds. */
 const beatCount = (u: Bar) => Math.max(1, u.last - u.first + 1)
 
+/** What steers placeCuts beyond the rules (steer.ts, clipPool.ts). */
+export interface PlaceOptions {
+  /** Per beat: how many times its cut length is halved (negative: doubled). */
+  shift?: readonly number[]
+  /** Per beat: cuts as long as they go there, and no flash cuts. */
+  hold?: readonly boolean[]
+  /** No cut longer than this, seconds (a pool of short clips). */
+  maxCutS?: number
+}
+
 /**
  * The cuts for a piece of music: contiguous slots from 0 to its end.
  * Without enough beats to go on, even 4-second shots.
  */
-export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
+export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal, o: PlaceOptions = {}): Slot[] {
   const duration = a.duration
+  const maxCut = Math.min(MAX_CUT_S, o.maxCutS ?? MAX_CUT_S)
+  const maxHeld = Math.min(MAX_HELD_S, o.maxCutS ?? MAX_HELD_S)
+  const shiftAt = (u: Bar) => o.shift?.[u.first] ?? 0
+  const holdAt = (u: Bar) => !!o.hold?.[u.first]
+  /** Units that cut alike: a cut doesn't run on from one into another. */
+  const steerOf = (u: Bar) => (holdAt(u) ? 'h' : String(shiftAt(u)))
   if (!(duration > 0))
     return []
   if (a.beats.length < 8) {
     const out: Slot[] = []
-    const parts = Math.max(1, Math.round(duration / 4))
+    const parts = Math.max(1, Math.round(duration / Math.min(4, maxCut)))
     for (let p = 0; p < parts; p++)
       out.push({ start: (duration * p) / parts, end: (duration * (p + 1)) / parts, beats: [], beatPeriod: 0, energy: 0.5, inGap: true, bars: 0 })
     return out
@@ -413,11 +430,11 @@ export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
   /** A stretch with no beat: held, or cut at the in-between length. */
   function gap(start: number, end: number) {
     if (r.gaps === 'hold') {
-      for (const s of held(a, intensity, start, end))
+      for (const s of held(a, intensity, start, end, maxHeld))
         push(s)
       return
     }
-    const piece = Math.min(MAX_HELD_S, Math.max(r.minCutS, r.midBeats * period))
+    const piece = Math.min(maxHeld, Math.max(r.minCutS, r.midBeats * period))
     const parts = Math.max(1, Math.round((end - start) / piece))
     for (let p = 0; p < parts; p++)
       push(slotOf(a, intensity, start + ((end - start) * p) / parts, start + ((end - start) * (p + 1)) / parts, 0, true))
@@ -427,7 +444,7 @@ export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
   // only where intense. Where the beat is uneven no clip at one speed could
   // stay on it for a deck's whole run: normal cuts there.
   const flash = units.map((u) => {
-    if (u.inGap || r.flash === 'off')
+    if (u.inGap || r.flash === 'off' || holdAt(u))
       return false
     const isSteady = steady(a, u.first, Math.min(a.beats.length - 1, u.first + 7))
     return r.flash === 'always' ? isSteady : isSteady && u.intensity >= r.intenseFrom
@@ -514,9 +531,11 @@ export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
       ahead = units[k + aheadUnits].intensity
     // A bar counts as four beats here even when a short bar was folded into it.
     const beatLen = (unit.end - unit.start) / (byBar ? 4 : beatCount(unit))
-    let want = Math.max(r.minBeats, Math.min(r.maxBeats, beatsFor(Math.max(unit.intensity, (unit.intensity + ahead) / 2), r)))
-    // Keep cuts within reach in seconds whatever the tempo.
-    while (want > Math.max(4, r.minBeats) && beatLen * want > MAX_CUT_S)
+    // Held here (steer.ts): as long as a cut goes; else busier or calmer than the rules by halves.
+    let want = holdAt(unit) ? r.maxBeats : Math.max(r.minBeats, Math.min(r.maxBeats, shiftBeats(beatsFor(Math.max(unit.intensity, (unit.intensity + ahead) / 2), r), shiftAt(unit))))
+    // Keep cuts within reach in seconds whatever the tempo (and the clips' lengths).
+    const floorBeats = o.maxCutS ? Math.max(1, r.minBeats) : Math.max(4, r.minBeats)
+    while (want > floorBeats && beatLen * want > maxCut)
       want = Math.floor(want / 2)
     while (want < r.maxBeats && beatLen * want < r.minCutS)
       want *= 2
@@ -550,7 +569,10 @@ export function placeCuts(a: MusicAnalysis, r: Rules = PRESETS.normal): Slot[] {
         break
       if (r.drops && next.intensity - units[k + take - 1].intensity >= DROP)
         break
-      const nextWants = beatsFor(next.intensity, r) / per
+      // Into a part (or a painted stretch) that cuts differently.
+      if (steerOf(next) !== steerOf(unit))
+        break
+      const nextWants = holdAt(next) ? Number.POSITIVE_INFINITY : shiftBeats(beatsFor(next.intensity, r), shiftAt(next)) / per
       if (nextWants < take + 1 && nextWants < len)
         break
       take++
