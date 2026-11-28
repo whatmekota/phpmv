@@ -25,6 +25,8 @@ export interface Codecs {
   readonly started: boolean
   /** Sound from frame `at` of the file's sound on, a Float32Array per channel. */
   sound: (planes: readonly Float32Array[], at: number) => void
+  /** Waits while more than `max` frames (or blocks of sound) wait for their encoder: the fast export never has one left out. */
+  ready: (max: number) => Promise<void>
   readonly sampleRate: number
   /** Everything encoded, and the file put together. */
   finish: () => Promise<{ blob: Blob, mime: string, dropped: number }>
@@ -302,6 +304,20 @@ export async function openCodecs(o: CodecOptions, probe: HTMLCanvasElement): Pro
       const f = new VideoFrame(last, { timestamp: stamp(n), duration: Math.round(frameUs) })
       encode(f, n)
       f.close()
+    },
+    async ready(max) {
+      while (!closed && !failed && (venc.encodeQueueSize > max || aenc.encodeQueueSize > max * 4)) {
+        await new Promise<void>((res) => {
+          const done = () => {
+            venc.removeEventListener('dequeue', done)
+            aenc.removeEventListener('dequeue', done)
+            res()
+          }
+          venc.addEventListener('dequeue', done)
+          aenc.addEventListener('dequeue', done)
+          setTimeout(done, 50)
+        })
+      }
     },
     sound(planes, at) {
       if (closed || failed || !planes.length || !planes[0].length)

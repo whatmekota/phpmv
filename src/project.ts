@@ -2,6 +2,7 @@ import type { Caption } from './captions'
 import type { Transitions } from './fx'
 import type { Cut } from './planner'
 import type { PoolFilter } from './pool'
+import type { Frame } from './render'
 import type { Pace, Rules } from './rules'
 import type { BeatSource } from './scriptBeats'
 import { readCaptions } from './captions'
@@ -37,6 +38,10 @@ export interface Settings {
   skip: number
   /** Crop clips to fill the frame, or show them whole. */
   fill: boolean
+  /** The picture's shape: landscape (16:9) or portrait (9:16), on the page and in an export. */
+  frame: Frame
+  /** Slow camera moves on long shots (Ken Burns), and how far they go (0–1). */
+  camera: { on: boolean, strength: number }
   /** Make: device strokes per beat (the music script's rate), held under the speed ceiling. */
   spb: 0.5 | 1 | 2
   /** The beat grid as found, or at half or double (for a song heard an octave off). */
@@ -88,6 +93,8 @@ export const DEFAULT_SETTINGS: Settings = {
   beats: 'auto',
   skip: 0,
   fill: true,
+  frame: 'landscape',
+  camera: { on: false, strength: 0.5 },
   spb: 1,
   tempo: 1,
   clipSound: 0,
@@ -156,6 +163,11 @@ export function readSettings(x: unknown): Settings {
     beats: oneOf(o.beats, ['auto', 'audio', 'script'] as const, d.beats),
     skip: Math.max(0, Math.min(0.6, num(o.skip, d.skip))),
     fill: typeof o.fill === 'boolean' ? o.fill : d.fill,
+    frame: oneOf(o.frame, ['landscape', 'portrait'] as const, d.frame),
+    camera: {
+      on: isObj(o.camera) && typeof o.camera.on === 'boolean' ? o.camera.on : d.camera.on,
+      strength: Math.round(Math.max(0, Math.min(1, num(isObj(o.camera) ? o.camera.strength : undefined, d.camera.strength))) * 100) / 100,
+    },
     spb: o.spb === 0.5 || o.spb === 2 ? o.spb : 1,
     tempo: o.tempo === 0.5 || o.tempo === 2 ? o.tempo : 1,
     clipSound: Math.round(Math.max(0, Math.min(MAX_CLIP, num(o.clipSound, d.clipSound))) * 100) / 100,

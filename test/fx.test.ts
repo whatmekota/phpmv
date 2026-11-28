@@ -60,10 +60,39 @@ describe('transitions', () => {
     }
   })
 
-  it('mixes one effect per cut, or plays them all together', () => {
+  it('mixes one effect per cut (now and then a second that goes with it), or plays them all together', () => {
     const t = { ...FX_PRESETS.club }
-    assert.ok(scheduleFx(cues(30, 1), t, 2).every(x => x.length <= 1))
+    const mixed = scheduleFx(cues(60, 1), t, 2)
+    assert.ok(mixed.every(x => x.length <= 2))
+    assert.ok(mixed.some(x => x.length === 1) && mixed.some(x => x.length === 2))
     assert.ok(scheduleFx(cues(30, 1), { ...t, mix: false, when: 'every' }, 2).some(x => x.length > 1))
+    // Never two that change the cut itself (a crossfade with a wipe, a dip with a zoom through).
+    const main = new Set(['fade', 'wipe', 'through', 'blur', 'dip', 'glitch', 'leak'])
+    for (const x of scheduleFx(cues(200, 1), { ...FX_PRESETS.smooth, when: 'every' }, 5))
+      assert.ok(x.filter(f => main.has(f.kind)).length <= 1, x.map(f => f.kind).join('+'))
+  })
+
+  it('picks soft effects for calm music and hard ones for loud', () => {
+    const t = readTransitions({ ...FX_PRESETS.none, mix: true, followMusic: false, fx: { ...FX_PRESETS.none.fx, fade: { on: true, strength: 0.6, ms: 200 }, flash: { on: true, strength: 0.6, ms: 120 } } })
+    const quiet = Array.from({ length: 300 }, (_, i) => ({ start: i * 2, energy: 0.05, downbeat: true, afterBreak: false, flash: false }))
+    const loud = quiet.map(c => ({ ...c, energy: 0.95 }))
+    const share = (cs: Cue[]) => scheduleFx(cs, t, 9).flat().filter(f => f.kind === 'fade').length / scheduleFx(cs, t, 9).flat().length
+    assert.ok(share(quiet) > 0.65, `${share(quiet)}`)
+    assert.ok(share(loud) < 0.35, `${share(loud)}`)
+  })
+
+  it('keeps an effect within the cuts around it: a blend shorter than a flash cut, a lead-in within the cut before', () => {
+    const t = readTransitions({ ...FX_PRESETS.none, fx: { ...FX_PRESETS.none.fx, fade: { on: true, strength: 1, ms: 400 }, through: { on: true, strength: 1, ms: 400 } } })
+    const short = [0, 0.4, 0.8, 1.2].map(start => ({ start, energy: 0.5, downbeat: true, afterBreak: false, flash: true, len: 0.4, prevLen: 0.4 }))
+    for (const list of scheduleFx(short, t, 1).slice(1)) {
+      for (const f of list) {
+        const pre = f.kind === 'through' ? 0.5 : 0
+        assert.ok(f.ms * (1 - pre) <= 400 * 0.9 + 1e-9, `${f.kind} ${f.ms}`)
+        assert.ok(f.ms * pre <= 400 * 0.9 + 1e-9)
+        if (f.kind === 'fade')
+          assert.ok(f.ms <= 0.6 * 400 + 1e-9, `${f.ms}`)
+      }
+    }
   })
 
   it('follows the music: louder, stronger', () => {

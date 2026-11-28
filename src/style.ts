@@ -248,7 +248,8 @@ select.phpmv-input { cursor: pointer; }
 .phpmv-deck.phpmv-under { z-index: 2; }
 /* A deck that isn't on top is not painted at all: it gets its next clip ready (a new source, a seek, its first frames) without the page's frames waiting on it, which showed as a stutter in the device's motion a moment after each cut. */
 .phpmv-deck:not(.phpmv-on):not(.phpmv-under) { visibility: hidden; }
-.phpmv-flash { position: absolute; inset: 0; z-index: 4; opacity: 0; pointer-events: none; background: #fff; }
+.phpmv-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 3; display: block; pointer-events: none; }
+.phpmv-screen.phpmv-drawn .phpmv-deck { visibility: hidden; }
 .phpmv-screen.phpmv-fill .phpmv-deck, .phpmv-deck.phpmv-panel { object-fit: cover; }
 /* Captions: big words on the beat, readable on any clip. */
 .phpmv-caps { position: absolute; inset: 0; z-index: 5; pointer-events: none; display: flex; flex-direction: column; align-items: center; padding: 6% 5%; }
