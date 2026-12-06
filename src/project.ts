@@ -156,6 +156,7 @@ export function readPool(x: unknown): PoolFilter {
     shape: oneOf(o.shape, ['any', 'landscape', 'portrait'] as const, 'any'),
     source: oneOf(o.source, ['library', 'clips'] as const, 'library'),
     clipList: str(o.clipList, ''),
+    useAll: o.useAll === true,
   }
 }
 

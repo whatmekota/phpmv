@@ -21,9 +21,15 @@ export interface PoolFilter {
   source: 'library' | 'clips'
   /** Your clips: one clip list's id, or '' for every clip. */
   clipList: string
+  /**
+   * Use every video (with your clips, every clip) at least once, as far as
+   * the song has cuts for them, even one that fits the music badly or has no
+   * steady action (planner.useEvery). Off by default.
+   */
+  useAll: boolean
 }
 
-export const NO_FILTER: PoolFilter = { tags: [], tagMode: 'any', playlist: '', folder: '', starred: false, shape: 'any', source: 'library', clipList: '' }
+export const NO_FILTER: PoolFilter = { tags: [], tagMode: 'any', playlist: '', folder: '', starred: false, shape: 'any', source: 'library', clipList: '', useAll: false }
 
 /** Tags as typed: comma separated, any case. */
 export function parseTags(text: string): string[] {

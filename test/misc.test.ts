@@ -168,6 +168,10 @@ describe('projects', () => {
   it('fills settings in from the defaults', () => {
     assert.deepEqual(readSettings(undefined), DEFAULT_SETTINGS)
     assert.equal(readSettings({ pool: { tags: ['POV', 3] } }).pool.tags[0], 'pov')
+    // Use every video: off unless saved on, and kept in a project.
+    assert.equal(DEFAULT_SETTINGS.pool.useAll, false)
+    assert.equal(readSettings({ pool: { useAll: 'yes' } }).pool.useAll, false)
+    assert.equal(parseProject({ ...good, settings: { pool: { useAll: true } } })!.settings.pool.useAll, true)
   })
 
   it('keeps the newest projects', () => {

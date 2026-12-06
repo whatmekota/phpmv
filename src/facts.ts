@@ -1,4 +1,4 @@
-import type { Cut } from './planner'
+import type { Cut, LeftOut } from './planner'
 import type { MusicAnalysis, MusicSection } from './types'
 import { beatIntensity } from './cuts'
 
@@ -140,6 +140,41 @@ export function poolAdvice(count: number, durationS: number): { level: 'error' |
   if (cuts && count * 4 < cuts)
     return { level: 'warn', text: `${count} clips for a ${Math.round(durationS / 60)} min song: clips will repeat. Widen the filters for more variety.` }
   return null
+}
+
+/**
+ * What Use every video says after a plan about the videos (a clips pool's
+ * clips) that got no cut anyway: the most telling first as the text, the
+ * rest as the detail. Null when every one got a cut.
+ */
+export function leftNotice(
+  left: readonly LeftOut[],
+  room: number,
+  o: { clips: boolean, name: (l: LeftOut) => string, unread?: readonly string[], sampled?: number, max?: number },
+): { text: string, detail?: string } | null {
+  const noun = (n: number) => (o.clips ? `clip${n === 1 ? '' : 's'}` : `video${n === 1 ? '' : 's'}`)
+  const names = (list: readonly string[]) => (list.length <= 3 ? list.join(', ') : `${list.slice(0, 3).join(', ')} and ${list.length - 3} more`)
+  const of = (why: LeftOut['why']) => left.filter(l => l.why === why).map(o.name)
+  const lines: string[] = []
+  const crowded = of('room')
+  if (crowded.length)
+    lines.push(`The song has room for ${room} cuts; ${crowded.length} ${noun(crowded.length)} didn’t fit: ${names(crowded)}.`)
+  if (o.sampled)
+    lines.push(`Only ${o.max ?? 400} ${noun(2)} are read for one PMV: ${o.sampled} more were left out.`)
+  const still = of('still')
+  if (still.length)
+    lines.push(`Nothing moves in ${still.length === 1 ? 'the script of' : 'the scripts of'} ${names(still)}, so ${still.length === 1 ? 'it’s' : 'they’re'} left out.`)
+  if (o.unread?.length)
+    lines.push(`Couldn’t read ${o.unread.length === 1 ? 'the script of' : 'the scripts of'} ${names(o.unread)}, so ${o.unread.length === 1 ? 'it’s' : 'they’re'} left out.`)
+  const place = of('place')
+  if (place.length)
+    lines.push(`No cut could take ${names(place)}: too short for the cuts, banned, or kept out by a part’s tags.`)
+  if (!lines.length)
+    return null
+  const [text, ...rest] = lines
+  if (crowded.length || o.sampled)
+    rest.push('More cuts (Cuts, under the pace cards) or a longer song make room for more.')
+  return rest.length ? { text, detail: rest.join(' ') } : { text }
 }
 
 export type KeyAction = 'play' | 'reshuffle' | 'lock' | 'prev' | 'next' | 'help' | 'mute' | 'muteMusic' | 'clipLouder' | 'clipQuieter' | 'louder' | 'quieter' | 'like' | 'ban' | 'undo' | 'delete'

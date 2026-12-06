@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { boundProfile, clipAdvice, clipCap, groupClips, mergeStretches, pickClips } from '../src/clipPool.ts'
 import { placeCuts } from '../src/cuts.ts'
-import { plan, repick, sourceSpan } from '../src/planner.ts'
+import { plan, planFull, repick, sourceSpan } from '../src/planner.ts'
 import { profileClip } from '../src/strokes.ts'
 import { targetsFor } from '../src/targets.ts'
 import { analysis, strokesScript } from './helpers.ts'
@@ -56,6 +56,34 @@ describe('a clips pool', () => {
       const c = repick(input(pool), cuts, i, 1)
       if (c)
         inside([c], stretches)
+    }
+  })
+
+  it('uses every clip when asked, each piece inside its own clip', () => {
+    const stretches = {
+      a: [{ start: 10, end: 30 }, { start: 100, end: 118 }],
+      b: [{ start: 40, end: 70 }],
+      // Off the tempo (90 a minute): loses to the others on every cut.
+      c: [{ start: 20, end: 40 }, { start: 150, end: 170 }],
+      // Strokes 12 deep: no run, so the plan never sees it; it gets its liveliest bit.
+      d: [{ start: 50, end: 53 }],
+    }
+    const flat = { start: 60, end: 70 }
+    const pool = [
+      boundProfile(video('a', 120), stretches.a),
+      boundProfile(video('b', 118), stretches.b),
+      boundProfile(video('c', 90), stretches.c),
+      boundProfile(profileClip('d', strokesScript(0, 300, 120, 0, 12), 302), stretches.d),
+      // Nothing moves in it: named, not used.
+      boundProfile(profileClip('e', strokesScript(0, 300, 120, 50, 50), 302), [flat]),
+    ]
+    assert.equal(pool[3].runs.length, 0)
+    const out = planFull(input(pool, 3, { useAll: true }))
+    assert.deepEqual(out.left, [{ video: 'e', stretch: flat, why: 'still' }])
+    inside(out.cuts, stretches)
+    for (const [id, list] of Object.entries(stretches)) {
+      for (const s of list)
+        assert.ok(out.cuts.some(c => c.video === id && c.from >= s.start - 0.05 && c.from < s.end), `${id} ${s.start}–${s.end} got no cut`)
     }
   })
 

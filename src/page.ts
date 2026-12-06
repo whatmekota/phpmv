@@ -700,7 +700,8 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
         field('Playlist', select(pool.playlist, [['', 'Any'], ...playlists.map(p => [p, p] as [string, string])], v => setPool({ playlist: v }))),
         field('Folder', select(pool.folder, [['', 'Anywhere'], ...folders(lib).map(d => [d, d] as [string, string])], v => setPool({ folder: v }))),
         field('Shape', select(pool.shape, [['any', 'Any'], ['landscape', 'Landscape'], ['portrait', 'Portrait']], v => setPool({ shape: v as typeof pool.shape }))),
-        h('div', { class: 'phpmv-field phpmv-field-check' }, check(pool.starred, 'Starred only', v => setPool({ starred: v })))))
+        h('div', { class: 'phpmv-field phpmv-field-check' }, check(pool.starred, 'Starred only', v => setPool({ starred: v }))),
+        h('div', { class: 'phpmv-field phpmv-field-check' }, check(pool.useAll, 'Use every video', v => setPool({ useAll: v }), 'Each of these videos gets at least one cut when the song has room for them all, even one that fits the music badly'))))
 
     // The pool: how many, a few of them, and a word if it's too small.
     const strip = h('div', { class: 'phpmv-pool-strip' })

@@ -2,7 +2,8 @@ import type { Cut, PlanInput } from '../src/planner.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { placeCuts } from '../src/cuts.ts'
-import { plan, repick } from '../src/planner.ts'
+import { leftNotice } from '../src/facts.ts'
+import { plan, planFull, repick } from '../src/planner.ts'
 import { profileClip } from '../src/strokes.ts'
 import { targetsFor } from '../src/targets.ts'
 import { analysis, strokesScript } from './helpers.ts'
@@ -119,6 +120,55 @@ describe('planning', () => {
     assert.notEqual(other.video, cuts[5].video)
     assert.notEqual(other.video, cuts[7].video)
     assert.equal(other.start, cuts[6].start)
+  })
+
+  it('uses every video when asked, even ones that lose on cost or have no steady run', () => {
+    const nine = [
+      ...[120, 119, 122, 117, 123, 121].map((spm, i) => clip(`on${i}`, spm)),
+      // 90 a minute: neither 60, 120 nor 240 within the nudge.
+      clip('offTempo', 90),
+      // 18 deep: shallow strokes cost more than variety ever does.
+      profileClip('shallow', strokesScript(0, 240, 120, 40, 58), 242),
+      // A stroke every 3 s: no stroke the planner counts, so no run (the app keeps it out unless asked).
+      clip('slow', 20),
+    ]
+    const counts = (cuts: Cut[]) => nine.map(c => cuts.filter(x => x.video === c.id).length)
+    // Off, as ever: the two that lose on cost get nothing (the third isn't in the pool without the switch).
+    const off = counts(plan(input(nine.filter(c => c.runs.length))))
+    assert.deepEqual(off.slice(6), [0, 0, 0])
+    const on = planFull({ ...input(nine), useAll: true })
+    assert.equal(on.cuts.length, slots.length)
+    assert.deepEqual(on.left, [])
+    assert.ok(counts(on.cuts).every(n => n >= 1), counts(on.cuts).join(' '))
+    // Still on the beat where it can be: the shallow one's strokes fit the tempo.
+    const shallow = on.cuts.find(c => c.video === 'shallow')!
+    assert.ok(shallow.ratio > 0 && shallow.error < 0.1)
+    // Never the same video twice in a row, and the same for the same seed.
+    for (let i = 1; i < on.cuts.length; i++)
+      assert.notEqual(on.cuts[i].video, on.cuts[i - 1].video)
+    assert.deepEqual(planFull({ ...input(nine), useAll: true }), on)
+  })
+
+  it('says which videos didn\'t fit when the song has fewer cuts than videos', () => {
+    const short = placeCuts(analysis(16, 120))
+    const many = Array.from({ length: 10 }, (_, i) => clip(`v${i}`, 116 + i))
+    const out = planFull({ ...input(many, 3), slots: short, targets: targetsFor(short, null), useAll: true })
+    assert.equal(out.room, short.length)
+    assert.equal(new Set(out.cuts.map(c => c.video)).size, short.length)
+    assert.equal(out.left.length, many.length - short.length)
+    assert.ok(out.left.every(l => l.why === 'room'))
+    // In the pool's order.
+    const order = out.left.map(l => many.findIndex(c => c.id === l.video))
+    assert.deepEqual(order, [...order].sort((a, b) => a - b))
+    const note = leftNotice(out.left, out.room, { clips: false, name: l => l.video })!
+    assert.match(note.text, new RegExp(`^The song has room for ${short.length} cuts; ${out.left.length} videos didn’t fit: v\\d, v\\d, v\\d and ${out.left.length - 3} more\\.$`))
+  })
+
+  it('changes nothing when off, nor when every video is in anyway', () => {
+    const base = plan(input(pool))
+    assert.deepEqual(planFull({ ...input(pool), useAll: false }), { cuts: base, left: [], room: slots.length })
+    assert.equal(new Set(base.map(c => c.video)).size, pool.length)
+    assert.deepEqual(planFull({ ...input(pool), useAll: true }).cuts, base)
   })
 
   it('is quick enough for a big pool', () => {

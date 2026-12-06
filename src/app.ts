@@ -1,7 +1,7 @@
 import type { Feats } from './achievements'
 import type { Slot } from './cuts'
 import type { Player } from './player'
-import type { Cut } from './planner'
+import type { Cut, Planned } from './planner'
 import type { Project, Settings } from './project'
 import type { Action, ClipProfile } from './strokes'
 import type { Target } from './targets'
@@ -14,7 +14,7 @@ import type { ExportRun } from './exporter'
 import type { ExportFormat, ExportFps, ExportSize } from './render'
 import { createPlayWatch, createTrophies, emptyFeats, FULL_PLAY, madeKey, readFeats } from './achievements'
 import { downbeats, laneRunSlots, panelsFor, placeCuts, refineCuts, splitSlots } from './cuts'
-import { songFacts } from './facts'
+import { leftNotice, songFacts } from './facts'
 import { buildUps, clipRamp, speedRamp } from './ramps'
 import { addPref, intensityTargets, NO_PREFS, readPrefs, speedRange, tasteSlack } from './taste'
 import { CAPTION_DEFAULTS, captionEnd, captionsOnDrops, dropIfEmpty } from './captions'
@@ -31,13 +31,14 @@ import { combineLoudness, evenGain, MEASURE_MAX_S, readMeasured, stretchKey, tri
 import { createMeter } from './meter'
 import { varyActions } from './vary'
 import { fileBase, pickFormat, shiftActions } from './render'
-import { plan, repick, sourceSpan } from './planner'
+import { planFull, repick, sourceSpan } from './planner'
 import { filterPool, needsSize } from './pool'
 import { boundProfile, clipCap, groupClips, pickClips } from './clipPool'
 import { beatSteer, partAround, partSpans, pinSlots, readZones, slotPools } from './steer'
 import { DEFAULT_SETTINGS, parseProjects, projectSignature, readSettings, upsert } from './project'
 import { PRESETS } from './rules'
 import { newSeed, rng } from './rng'
+import { clock } from './schedule'
 import { analysisFromScript, beatStrokes, chooseBeats } from './scriptBeats'
 import { funscript, stitch } from './stitch'
 import type { Stroke } from './strokes'
@@ -226,6 +227,9 @@ export function createApp(ctx: PluginContext) {
   let clips: ClipProfile[] = []
   /** Each slot's own pool (a part's or a painted stretch's tags, a pin), by slot index (steer.ts). */
   let pools: (readonly ClipProfile[] | null)[] = []
+  /** Use every video, at the last pool read: videos whose script couldn't be read, and how many a pool over MAX_POOL left out. */
+  let unread: string[] = []
+  let sampledOut = 0
   /** The song's drops, builds and breakdowns, at the last plan. */
   let spans: PartSpan[] = []
   /** Where the device's strokes bottom out (song seconds), at the last plan: drawn on the timeline zoomed in. */
@@ -550,20 +554,25 @@ export function createApp(ctx: PluginContext) {
       list = list.filter(v => (sizes.get(v.id)?.width ?? v.width) && (sizes.get(v.id)?.height ?? v.height))
     st.poolSize = list.length
     st.clipCapS = null
+    sampledOut = Math.max(0, list.length - MAX_POOL)
     if (list.length > MAX_POOL) {
       const r = rng(seed ^ 0x5BD1E995)
       list = list.map(v => ({ v, k: r() })).sort((a, b) => a.k - b.k).slice(0, MAX_POOL).map(x => x.v)
     }
     await readProfiles(list)
     const out: ClipProfile[] = []
+    unread = []
     for (const v of list) {
       const p = profiles.get(v.id)
-      if (!p || !p.runs.length)
+      if (!p && s.pool.useAll)
+        unread.push(v.id)
+      // Use every video: one with no steady run comes too, for its liveliest stretch (planner.useEvery).
+      if (!p || (!p.runs.length && !s.pool.useAll))
         continue
       p.portrait = portraitOf(v)
       out.push(p)
     }
-    st.poolUsable = out.length
+    st.poolUsable = out.filter(p => p.runs.length).length
     return out
   }
 
@@ -592,6 +601,7 @@ export function createApp(ctx: PluginContext) {
     const g = groupClips(chosen, all, exclude)
     st.poolSize = g.usable
     let list = all.filter(v => g.byVideo.has(v.id))
+    sampledOut = Math.max(0, list.length - MAX_POOL)
     if (list.length > MAX_POOL) {
       const r = rng(seed ^ 0x5BD1E995)
       list = list.map(v => ({ v, k: r() })).sort((a, b) => a.k - b.k).slice(0, MAX_POOL).map(x => x.v)
@@ -600,12 +610,17 @@ export function createApp(ctx: PluginContext) {
     const out: ClipProfile[] = []
     const lengths: number[] = []
     let usable = 0
+    unread = []
     for (const v of list) {
       const p = profiles.get(v.id)
-      if (!p)
+      if (!p) {
+        if (s.pool.useAll)
+          unread.push(v.id)
         continue
+      }
       const b = boundProfile(p, g.byVideo.get(v.id) ?? [])
-      if (!b.runs.length)
+      // Use every clip: one with no steady run comes too, for its liveliest stretch (planner.useEvery).
+      if (!b.runs.length && !s.pool.useAll)
         continue
       b.portrait = portraitOf(v)
       out.push(b)
@@ -948,7 +963,9 @@ export function createApp(ctx: PluginContext) {
     const refStrokes = !ref ? null : s.mode === 'revideo' ? beatStrokes(ref, s.skip) : musicStrokes?.length ? musicStrokes : strokesOf(ref, { minAmp: 6 })
     clips = await loadPool(seed)
     const fromClips = s.pool.source === 'clips' && clipsApi
-    if (!clips.length) {
+    // The clips with steady action: the ones the plan is made from (Use every video adds the rest only to fill in).
+    const cuttable = clips.filter(c => c.runs.length)
+    if (!cuttable.length) {
       if (fromClips)
         throw new Error(st.poolSize ? 'None of these clips has steady enough action to cut.' : 'No clips to cut: their videos need a script, in the library.')
       throw new Error(st.poolSize ? 'None of the clips in the pool has steady enough action to cut.' : 'No scripted videos match the clip filters.')
@@ -959,7 +976,7 @@ export function createApp(ctx: PluginContext) {
     const rr = cap ? { ...r, deckBars: Math.max(1, Math.min(r.deckBars, Math.floor(cap / (4 * beat)))) } : r
     // Split screen when the pool's clips are the other shape: portrait ones side by side, or landscape ones stacked in a portrait frame.
     const tall = s.frame === 'portrait'
-    const panels = panelsFor(r.split, clips.filter(c => (tall ? !c.portrait : c.portrait)).length, clips.length)
+    const panels = panelsFor(r.split, cuttable.filter(c => (tall ? !c.portrait : c.portrait)).length, cuttable.length)
     // The cuts by the music (busier or calmer where the parts and painted stretches say), then onto the drops and the device's stroke bottoms.
     const facts = songFacts(a)
     spans = partSpans(facts)
@@ -1026,6 +1043,7 @@ export function createApp(ctx: PluginContext) {
       prefs,
       keyOf: (id: string) => fps.get(id) ?? id,
       slotPools: pools,
+      useAll: st.settings.pool.useAll,
     }
   }
 
@@ -1150,7 +1168,8 @@ export function createApp(ctx: PluginContext) {
       setBusy('Planning the cuts…')
       // Let the page paint the notice before the (synchronous) planning.
       await new Promise(r => setTimeout(r, 30))
-      const shots = plan(planInput(seed, st.shots.filter(c => c.locked)))
+      const planned = planFull(planInput(seed, st.shots.filter(c => c.locked)))
+      const shots = planned.cuts
       const before = settingsBefore
       if (st.shots.length && snap)
         snapshot(label ?? (seed === st.seed ? 'Make again' : 'Reshuffle'), label ? before : undefined)
@@ -1163,10 +1182,27 @@ export function createApp(ctx: PluginContext) {
         await loadPlayer()
       if (!shots.length)
         ctx.ui.toast('No clip fits these cuts.', { tone: 'error' })
+      else
+        tellLeft(planned)
       const made = shots.length ? madeKey(st, st.settings.mode) : null
       if (made && !feats.made.includes(made))
         note(f => void f.made.push(made))
     })
+  }
+
+  /** Use every video: say which videos (a clips pool's clips) got no cut anyway, and why. */
+  function tellLeft(planned: Planned) {
+    if (!st.settings.pool.useAll)
+      return
+    const note = leftNotice(planned.left, planned.room, {
+      clips: st.settings.pool.source === 'clips' && clipsApi,
+      name: l => `${titles.get(l.video) ?? l.video}${l.stretch ? ` (${clock(l.stretch.start)}–${clock(l.stretch.end)})` : ''}`,
+      unread: unread.map(id => titles.get(id) ?? id),
+      sampled: sampledOut,
+      max: MAX_POOL,
+    })
+    if (note)
+      ctx.ui.toast(note.text, note.detail ? { detail: note.detail } : undefined)
   }
 
   /** Point the player at the song (Make) or the PMV's sound (Re-video). */
@@ -1969,7 +2005,8 @@ export function createApp(ctx: PluginContext) {
           ctx.ui.toast('Every cut there is locked.')
           return
         }
-        const shots = plan(planInput(newSeed(), keep)).map((c) => {
+        const planned = planFull(planInput(newSeed(), keep))
+        const shots = planned.cuts.map((c) => {
           if (!held.has(key(c)))
             return c
           const { locked: _l, ...rest } = c
@@ -1978,6 +2015,7 @@ export function createApp(ctx: PluginContext) {
         snapshot('Reshuffle this part')
         repicks.clear()
         setShots(shots)
+        tellLeft(planned)
       })
     },
     /** Where the planned cut's clip strokes bottom out, song seconds (for the timeline, zoomed in). */

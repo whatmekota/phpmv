@@ -2,7 +2,7 @@ import type { App } from './app'
 import type { PoolFilter } from './pool'
 import type { LibraryVideo } from './types'
 import { clipAdvice, groupClips, pickClips } from './clipPool'
-import { field, h, segmented, select } from './dom'
+import { check, field, h, segmented, select } from './dom'
 
 /**
  * The Clips step's other source: your clips (playhound 2.3.2), all of them
@@ -56,6 +56,7 @@ export async function renderYourClips(el: HTMLElement, deps: ClipsStepDeps): Pro
   if (!exists)
     options.push([pool.clipList, 'A list that’s gone'])
   body.append(field('From', select(pool.clipList, options, v => deps.setPool({ clipList: v }), 'Clip list')))
+  body.append(check(pool.useAll, 'Use every clip', v => deps.setPool({ useAll: v }), 'Each of these clips gets at least one cut when the song has room for them all, even one that fits the music badly'))
   const chosen = pickClips(data.clips, data.lists, pool.clipList)
   if (!chosen) {
     body.append(h('div', { class: 'phpmv-advice phpmv-error' }, 'That clip list is gone. Pick another, or all your clips.'))
