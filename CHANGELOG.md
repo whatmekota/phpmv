@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Use every video**, a switch in the Clips step (**Use every clip** with your clips): each video of the pool gets at least one cut, as long as the song has room for them all. A video whose strokes fit the music badly (off the song's tempo by more than the speed nudge covers, or shallow) used to lose every cut to the others and be left out; now it gets the cut where its best piece fits best, still lined up with the beat as well as it goes. A video with no steady action at all, which the pool used to leave out without a word, gets its liveliest bit, in a held shot or a short cut where it can. With more videos than cuts it says so ("The song has room for 7 cuts; 2 videos didn't fit: …"), and it names any it couldn't use at all (nothing moves in its script). Off by default, so plans come out as before; saved with your settings and with the project.
+
 ## 1.0.0
 
 For playhound 2.2.8 and newer (plugin API 7), as before. Making a PMV from your clips needs playhound 2.3.2 (plugin API 9); the fast export needs WebCodecs, as playhound's desktop app has.
