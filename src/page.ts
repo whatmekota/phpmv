@@ -1917,17 +1917,33 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     }
   }
 
+  let shownTime = ''
+  let shownDur = ''
+  let shownX = -1
   let raf = requestAnimationFrame(function frame() {
     raf = requestAnimationFrame(frame)
     const p = player.state()
-    timeLabel.textContent = clock(p.time)
-    durLabel.textContent = clock(p.duration)
+    // The page is only written where what it shows changed: paused, a frame writes nothing,
+    // and playing, the two clocks are written once a second.
+    const now = clock(p.time)
+    if (now !== shownTime)
+      timeLabel.textContent = shownTime = now
+    const total = clock(p.duration)
+    if (total !== shownDur)
+      durLabel.textContent = shownDur = total
     if (!seekHeld) {
-      seek.value = String(p.duration ? Math.round((p.time / p.duration) * 1000) : 0)
-      fillRange(seek)
+      // Against the slider itself, since a drag moves it too.
+      const at = String(p.duration ? Math.round((p.time / p.duration) * 1000) : 0)
+      if (seek.value !== at) {
+        seek.value = at
+        fillRange(seek)
+      }
     }
     const x = p.time * view.pps()
-    playhead.style.transform = `translateX(${x}px)`
+    if (x !== shownX) {
+      shownX = x
+      playhead.style.transform = `translateX(${x}px)`
+    }
     // Keep the playhead in view while playing (Follow), unless the user just moved the view.
     view.follow(x, p.playing)
   })
