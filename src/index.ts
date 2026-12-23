@@ -38,6 +38,7 @@ export default function activate(ctx: PluginContext) {
       const unmount = mountPage(el, {
         app,
         thumbnail: id => ctx.library.thumbnail(id),
+        onTheme: typeof ctx.ui.onThemeChange === 'function' ? fn => ctx.ui.onThemeChange(fn) : undefined,
       })
       return () => {
         // The picture lives on this page: without it, nothing to watch.

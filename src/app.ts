@@ -1595,6 +1595,17 @@ export function createApp(ctx: PluginContext) {
         void app.play()
     },
 
+    /** The theme or its accent changed: a flash in the accent takes the new colour. An export keeps the one it began with. */
+    retheme() {
+      if (st.export || st.settings.fx.flashColor !== 'accent' || !st.cuts.length)
+        return
+      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e0559a'
+      if (accent === flashColor)
+        return
+      flashColor = accent
+      player.setFx(fxPlan, flashColor)
+    },
+
     stop() {
       player.stop()
       unfollow()

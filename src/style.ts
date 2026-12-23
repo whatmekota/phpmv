@@ -51,6 +51,11 @@ export const CSS = `
 .phpmv-status .phpmv-progress { flex: 0 1 200px; }
 .phpmv-pop { position: absolute; top: calc(100% + 6px); z-index: 30; background: var(--s850); border-radius: var(--r-lg); padding: 12px; box-shadow: var(--sh-pop); }
 .phpmv-pop[hidden] { display: none; }
+/* Popovers, the timeline's tip and the export dialog come in, as playhound's own do: opacity and transform only, and only on the way in. */
+@keyframes phpmv-pop-in { from { opacity: 0; transform: translateY(4px) scale(.97); } }
+@keyframes phpmv-fade-in { from { opacity: 0; } }
+@keyframes phpmv-rise-in { from { opacity: 0; transform: translateY(12px) scale(.98); } }
+.phpmv-pop:not([hidden]) { animation: phpmv-pop-in var(--dur-fast, 140ms) var(--ease); }
 .phpmv-proj-menu { left: 0; width: min(380px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 10px; }
 .phpmv-help { right: 0; width: min(360px, calc(100vw - 24px)); max-height: min(580px, calc(100vh - 80px)); overflow-y: auto; }
 .phpmv-help-h { margin-top: 12px !important; }
@@ -265,6 +270,8 @@ select.phpmv-input { cursor: pointer; }
 .phpmv-screen-note[hidden] { display: none; }
 .phpmv-guide { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; padding: 20px; background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 14%, var(--s900)), var(--s900) 70%); }
 .phpmv-guide[hidden] { display: none; }
+.phpmv-guide { transition: opacity var(--dur, 200ms) ease-out; }
+.phpmv-guide.phpmv-out { opacity: 0; pointer-events: none; }
 .phpmv-guide-card { max-width: 520px; width: 100%; display: flex; flex-direction: column; gap: 14px; align-items: center; text-align: center; color: var(--fg); }
 .phpmv-guide-title { font-size: 19px; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .phpmv-guide-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; text-align: left; align-self: stretch; }
@@ -371,6 +378,7 @@ select.phpmv-input { cursor: pointer; }
 .phpmv-empty { position: absolute; top: 64px; left: 0; right: 0; text-align: center; }
 .phpmv-tip { position: absolute; z-index: 20; width: min(240px, 100%); padding: 9px 11px; border-radius: var(--r-md); background: var(--s700); box-shadow: var(--sh-pop); pointer-events: none; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .phpmv-tip[hidden] { display: none; }
+.phpmv-tip:not([hidden]) { animation: phpmv-fade-in var(--dur-fast, 120ms) ease-out; }
 .phpmv-tip strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── The picked cut: its clip, what it is, and what you can do with it ──── */
@@ -412,6 +420,8 @@ select.phpmv-input { cursor: pointer; }
 /* ── The export: a card over the page, the frame being recorded in it ───── */
 .phpmv-modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.55); backdrop-filter: blur(4px); }
 .phpmv-modal[hidden] { display: none; }
+.phpmv-modal:not([hidden]) { animation: phpmv-fade-in var(--dur, 200ms) ease-out; }
+.phpmv-modal:not([hidden]) > .phpmv-modal-card { animation: phpmv-rise-in var(--dur, 200ms) var(--ease); }
 .phpmv-modal-card { width: min(540px, 100%); max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 18px; background: var(--s850); border-radius: var(--r-lg); box-shadow: var(--sh-pop); }
 .phpmv-modal-card > h3 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; text-transform: none; color: var(--fg); }
 .phpmv-modal-card .phpmv-field > .phpmv-seg { align-self: flex-start; }
@@ -448,5 +458,7 @@ select.phpmv-input { cursor: pointer; }
   .phpmv-progress > div { transition: none; }
   .phpmv-spinner { animation-duration: 3s; }
   .phpmv-follow.phpmv-following::before { animation: none; }
+  .phpmv-pop:not([hidden]), .phpmv-tip:not([hidden]), .phpmv-modal:not([hidden]), .phpmv-modal:not([hidden]) > .phpmv-modal-card { animation: none; }
+  .phpmv-guide { transition: none; }
 }
 `

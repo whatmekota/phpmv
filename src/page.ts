@@ -38,6 +38,8 @@ import { createTimelineView, W, X } from './tlZoom'
 export interface PageDeps {
   app: App
   thumbnail: (id: string) => Promise<string | null>
+  /** The theme changed, its colours already in the CSS variables: what is drawn on a canvas is drawn again. Returns an unsubscribe. */
+  onTheme?: (fn: () => void) => () => void
 }
 
 type Kid = Node | string | null | false | undefined
@@ -467,7 +469,20 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   function energyStrip(height: number, drops: number[], duration: number): HTMLCanvasElement {
     const c = h('canvas', { 'class': 'phpmv-energy', 'height': String(height), 'aria-hidden': 'true' })
     requestAnimationFrame(() => drawEnergy(c, drops, duration))
+    strips.set(c, () => drawEnergy(c, drops, duration))
     return c
+  }
+  /** The energy strips on the page, to draw again in a new theme's colours (the ones gone from the page are dropped then). */
+  const strips = new Map<HTMLCanvasElement, () => void>()
+  function retheme() {
+    for (const [c, draw] of strips) {
+      if (c.isConnected)
+        draw()
+      else
+        strips.delete(c)
+    }
+    view.redraw()
+    app.retheme()
   }
 
   function drawEnergy(c: HTMLCanvasElement, drops: number[], duration: number) {
@@ -1059,6 +1074,27 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   // ─── The picture's guide ─────────────────────────────────────────────────
   let guideKey = ''
+  /** The guide fades off the picture when the plan arrives, and is back at once when it's needed. */
+  let guideTimer: ReturnType<typeof setTimeout> | null = null
+  function showGuide(show: boolean) {
+    if (show) {
+      if (guideTimer)
+        clearTimeout(guideTimer)
+      guideTimer = null
+      guide.classList.remove('phpmv-out')
+      guide.hidden = false
+      return
+    }
+    if (guide.hidden || guideTimer)
+      return
+    guide.classList.add('phpmv-out')
+    guideTimer = setTimeout(() => {
+      guideTimer = null
+      guide.hidden = true
+      guide.classList.remove('phpmv-out')
+    }, 220)
+  }
+
   function buildGuide() {
     const st = app.state()
     const a = st.analysis
@@ -1067,8 +1103,9 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
     if (key === guideKey && !st.busy)
       return
     guideKey = key
-    guide.hidden = st.cuts.length > 0 && !st.busy
-    if (guide.hidden)
+    const gone = st.cuts.length > 0 && !st.busy
+    showGuide(!gone)
+    if (gone)
       return
     if (st.busy) {
       const bar = h('div', { class: 'phpmv-progress phpmv-progress-lg' }, h('div', { style: `width:${Math.round((st.busy.progress ?? 0) * 100)}%` }))
@@ -1949,6 +1986,7 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
   })
 
   const unsubscribe = app.onChange(update)
+  const offTheme = deps.onTheme?.(retheme)
   // Narrow: the sidebar goes above the picture.
   const ro = new ResizeObserver(() => {
     root.classList.toggle('phpmv-narrow', root.clientWidth < 1100)
@@ -1968,8 +2006,11 @@ export function mountPage(root: HTMLElement, deps: PageDeps): () => void {
 
   return () => {
     cancelAnimationFrame(raf)
+    if (guideTimer)
+      clearTimeout(guideTimer)
     view.destroy()
     unsubscribe()
+    offTheme?.()
     ro.disconnect()
     document.removeEventListener('keydown', onKey, true)
     document.removeEventListener('pointerdown', onDown, true)
