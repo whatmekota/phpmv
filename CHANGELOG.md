@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+For playhound 2.2.8 and newer (plugin API 7), as before.
+
+- **Light theme.** The fullscreen player's clock, buttons and sliders read on its dark glass (they kept the theme's dark text and pale track), and the timeline's playhead is no longer white on a white timeline.
+- **A quieter page.** Paused, the page no longer writes the clocks, the slider and the playhead sixty times a second; playing, each is written only when it changes. The picture and the playhead move as before.
+- **Theme changes show at once** on what is drawn: the energy strips, the timeline's detail and a flash in the accent colour (an export keeps the colour it began with).
+- Popovers, the timeline's tip and the export dialog come in with a short fade and rise, and the guide fades off the picture when the plan arrives. With less motion asked for, they appear as before.
+
 ## 1.1.0
 
 For playhound 2.2.8 and newer (plugin API 7), as before.
