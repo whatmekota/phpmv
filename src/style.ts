@@ -241,7 +241,8 @@ select.phpmv-input { cursor: pointer; }
 .phpmv-screen-wrap { position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; background: #000; border-radius: var(--r-lg); overflow: hidden; box-shadow: 0 0 0 1px var(--line), var(--sh-lg); }
 .phpmv-player:fullscreen { background: #000; padding: 0 12px 10px; gap: 6px; }
 .phpmv-player:fullscreen .phpmv-screen-wrap { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
-.phpmv-player:fullscreen .phpmv-transport { color: #fff; background: rgba(14,14,18,.72); }
+/* Always dark glass over the picture, so the theme's own colours are set dark here too (on the light theme the clock, the buttons and the slider's track would be dark on dark). */
+.phpmv-player:fullscreen .phpmv-transport { --fg: #f3f3f6; --muted: rgba(243,243,246,.62); --dimmer: rgba(243,243,246,.36); --hover: rgba(255,255,255,.07); --faint: rgba(255,255,255,.08); --line: rgba(255,255,255,.07); --line-strong: rgba(255,255,255,.13); --s700: #24242d; --bg-700: #24242d; color: var(--fg); background: rgba(14,14,18,.72); }
 .phpmv-screen { position: absolute; inset: 0; container-type: inline-size; }
 .phpmv-deck { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
 .phpmv-deck.phpmv-on { z-index: 3; }
@@ -354,7 +355,7 @@ select.phpmv-input { cursor: pointer; }
 .phpmv-mark-drop { width: 4px; margin-left: -2px; background: var(--accent); }
 .phpmv-mark-held { width: 6px; margin-left: 0; height: 2px; top: 7px; background: color-mix(in srgb, var(--text) 38%, transparent); }
 .phpmv-mark-stroke::after { content: ''; position: absolute; left: 50%; top: -3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--ok-c); }
-.phpmv-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.4), 0 0 10px rgba(255,255,255,.35); pointer-events: none; z-index: 5; }
+.phpmv-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: var(--fg); box-shadow: 0 0 0 1px color-mix(in srgb, var(--s900) 70%, transparent), 0 0 10px color-mix(in srgb, var(--fg) 30%, transparent); pointer-events: none; z-index: 5; }
 .phpmv-caplane { position: absolute; left: 0; right: 0; top: 16px; height: 19px; cursor: copy; border-bottom: 1px dashed var(--faint); z-index: 1; }
 .phpmv-caplane:hover { background: var(--faint); }
 .phpmv-capchip { position: absolute; top: 1px; height: 17px; max-width: 120px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 26%, var(--s900)); color: var(--fg); font: 600 10.5px/15px inherit; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
